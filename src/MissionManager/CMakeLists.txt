@@ -73,6 +73,10 @@ target_sources(${CMAKE_PROJECT_NAME}
         SurveyComplexItem.h
         SurveyPlanCreator.cc
         SurveyPlanCreator.h
+        FarmlandDetector.cc
+        FarmlandDetector.h
+        FarmlandTileHelper.cc
+        FarmlandTileHelper.h
         TakeoffMissionItem.cc
         TakeoffMissionItem.h
         TransectStyleComplexItem.cc

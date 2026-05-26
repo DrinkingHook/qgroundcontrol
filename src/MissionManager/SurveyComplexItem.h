@@ -5,6 +5,9 @@
 
 class PlanMasterController;
 class MissionItem;
+class FarmlandDetector;
+
+#include "FarmlandTileHelper.h"
 
 class SurveyComplexItem : public TransectStyleComplexItem
 {
@@ -19,12 +22,16 @@ public:
     Q_PROPERTY(Fact*            flyAlternateTransects  READ flyAlternateTransects  CONSTANT)
     Q_PROPERTY(Fact*            splitConcavePolygons   READ splitConcavePolygons   CONSTANT)
     Q_PROPERTY(QGeoCoordinate   centerCoordinate       READ centerCoordinate       WRITE setCenterCoordinate)
+    Q_PROPERTY(bool             farmlandDetecting      READ farmlandDetecting       NOTIFY farmlandDetectingChanged)
+    Q_PROPERTY(QString          fieldLabel             READ fieldLabel             WRITE setFieldLabel NOTIFY fieldLabelChanged)
 
     Fact* gridAngle             (void) { return &_gridAngleFact; }
     Fact* flyAlternateTransects (void) { return &_flyAlternateTransectsFact; }
     Fact* splitConcavePolygons  (void) { return &_splitConcavePolygonsFact; }
 
     Q_INVOKABLE void rotateEntryPoint(void);
+
+    Q_INVOKABLE void autoDetectFarmland();
 
     // Overrides from ComplexMissionItem
     QString         patternName         (void) const final { return tr(canonicalName); }
@@ -37,6 +44,8 @@ public:
     bool            isSurveyItem        (void) const final { return true; }
     QGeoCoordinate  centerCoordinate    (void) const { return _surveyAreaPolygon.center(); }
     void            setCenterCoordinate (const QGeoCoordinate& coordinate) { _surveyAreaPolygon.setCenter(coordinate); }
+    QString         fieldLabel          (void) const { return _fieldLabel; }
+    void            setFieldLabel       (const QString& label);
 
     // Overrides from TransectStyleComplexItem
     void    save                (QJsonArray&  planItems) final;
@@ -44,9 +53,9 @@ public:
     double  timeBetweenShots    (void) final;
 
     // Overrides from VisualMissionionItem
-    QString             commandDescription  (void) const final { return tr("Survey"); }
+    QString             commandDescription  (void) const final;
     QString             commandName         (void) const final { return tr("Survey"); }
-    QString             abbreviation        (void) const final { return tr("S"); }
+    QString             abbreviation        (void) const final;
     ReadyForSaveState   readyForSaveState    (void) const final;
     double              additionalTimeDelay (void) const final;
 
@@ -71,11 +80,19 @@ public:
     static constexpr const char* flyAlternateTransectsName =  "FlyAlternateTransects";
     static constexpr const char* splitConcavePolygonsName =   "SplitConcavePolygons";
 
+    bool farmlandDetecting(void) const { return _farmlandDetecting; }
+
 signals:
     void refly90DegreesChanged(bool refly90Degrees);
+    void farmlandDetectionStarted(void);
+    void farmlandDetectionFinished(bool success, QString message);
+    void farmlandDetectingChanged(void);
+    void fieldLabelChanged(void);
 
 private slots:
     void _updateWizardMode              (void);
+    void _onTileDownloadFinished(const FarmlandTileHelper::TileResult& result);
+    void _onTileDownloadFailed(const QString& error);
 
     // Overrides from TransectStyleComplexItem
     void _rebuildTransectsPhase1        (void) final;
@@ -137,8 +154,21 @@ private:
     SettingsFact    _splitConcavePolygonsFact;
     int             _entryPoint;
 
+    static constexpr int _defaultDetectionZoom = 18;
+    static constexpr double _defaultDetectionRadius = 500.0;
+
+    QGeoCoordinate _pixelToGeo(const QPointF& pixel, const FarmlandTileHelper::TileResult& tileInfo) const;
+    QPointF _geoToPixel(const QGeoCoordinate& geo, const FarmlandTileHelper::TileResult& tileInfo) const;
+    void _setFarmlandDetecting(bool detecting);
+
+    FarmlandTileHelper* _tileHelper = nullptr;
+    FarmlandDetector*   _detector   = nullptr;
+    bool                _farmlandDetecting = false;
+    QString             _fieldLabel;
+
     static constexpr const char* _jsonGridAngleKey =          "angle";
     static constexpr const char* _jsonEntryPointKey =         "entryLocation";
+    static constexpr const char* _jsonFieldLabelKey =         "fieldLabel";
 
     static constexpr const char* _jsonV3GridObjectKey =                   "grid";
     static constexpr const char* _jsonV3GridAltitudeKey =                 "altitude";

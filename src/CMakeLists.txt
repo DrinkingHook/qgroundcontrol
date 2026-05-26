@@ -97,6 +97,21 @@ target_include_directories(${CMAKE_PROJECT_NAME}
 # Link Libraries
 # ============================================================================
 
+find_package(OpenCV REQUIRED COMPONENTS core imgproc imgcodecs)
+
+target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE ${OpenCV_INCLUDE_DIRS})
+
+# OpenCV imported targets confuse AUTOGEN — use raw library paths instead
+set(QGC_OPENCV_LIBRARIES "")
+foreach(_cv_mod core imgproc imgcodecs)
+    find_library(OpenCV_${_cv_mod}_LIB opencv_${_cv_mod} PATHS ${OpenCV_LIB_PATH} /usr/lib /usr/lib/x86_64-linux-gnu NO_DEFAULT_PATH)
+    if(OpenCV_${_cv_mod}_LIB)
+        list(APPEND QGC_OPENCV_LIBRARIES "${OpenCV_${_cv_mod}_LIB}")
+    endif()
+    mark_as_advanced(OpenCV_${_cv_mod}_LIB)
+endforeach()
+unset(_cv_mod)
+
 target_link_libraries(${CMAKE_PROJECT_NAME}
     PRIVATE
         # Qt6 Core
@@ -143,6 +158,9 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
         QGroundControlModule
         ToolbarModule
         VehicleSetupModule
+
+        # OpenCV
+        ${QGC_OPENCV_LIBRARIES}
 )
 
 # ----------------------------------------------------------------------------

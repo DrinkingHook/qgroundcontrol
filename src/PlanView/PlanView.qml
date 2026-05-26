@@ -34,6 +34,8 @@ Item {
     property bool   _promptForPlanUsageShowing: false
     property bool   _addROIOnClick: false
     property bool   _addWaypointOnClick: false
+    property bool   _traceSelectActive: false
+    property int    _fieldCounter: 0
     property bool   _homePositionSet: _missionController.homePositionSet
 
     readonly property int _layerMission: 1
@@ -52,6 +54,7 @@ Item {
         function onToolbarButtonClicked() {
             _addWaypointOnClick = false
             _addROIOnClick = false
+            _traceSelectActive = false
         }
     }
 
@@ -277,6 +280,7 @@ Item {
                 if (!mainWindow.allowViewSwitch()) {
                     return
                 }
+
                 var coordinate = editorMap.toCoordinate(Qt.point(mouse.x, mouse.y), false /* clipToViewPort */)
                 coordinate.latitude = coordinate.latitude.toFixed(_decimalPlaces)
                 coordinate.longitude = coordinate.longitude.toFixed(_decimalPlaces)
@@ -407,6 +411,145 @@ Item {
 
         }
 
+        // Trace overlay: Canvas draws real-time line using screen coords
+        Item {
+            id: _traceOverlay
+            anchors.fill: parent
+            visible: _traceSelectActive
+            z: QGroundControl.zOrderWidgets - 1
+
+            Canvas {
+                id: _traceCanvas
+                anchors.fill: parent
+
+                onPaint: {
+                    var ctx = getContext("2d")
+                    ctx.clearRect(0, 0, width, height)
+
+                    var verts = fieldTraceOverlay._vertices
+                    if (verts.length === 0) return
+
+                    // Convert first vertex to screen
+                    var firstPt = editorMap.fromCoordinate(verts[0], false)
+                    if (!firstPt || isNaN(firstPt.x)) return
+
+                    // Draw trace line
+                    ctx.strokeStyle = "#00B4FF"
+                    ctx.lineWidth = 3
+                    ctx.lineCap = "round"
+                    ctx.lineJoin = "round"
+                    ctx.beginPath()
+                    ctx.moveTo(firstPt.x, firstPt.y)
+
+                    for (var i = 1; i < verts.length; i++) {
+                        var pt = editorMap.fromCoordinate(verts[i], false)
+                        if (pt && !isNaN(pt.x)) {
+                            ctx.lineTo(pt.x, pt.y)
+                        }
+                    }
+                    ctx.stroke()
+
+                    // Draw green start dot
+                    ctx.fillStyle = "#00DC50"
+                    ctx.beginPath()
+                    ctx.arc(firstPt.x, firstPt.y, 6, 0, Math.PI * 2)
+                    ctx.fill()
+                    ctx.strokeStyle = "white"
+                    ctx.lineWidth = 2
+                    ctx.stroke()
+                }
+            }
+
+            MouseArea {
+                id: _traceMouseArea
+                anchors.fill: parent
+                enabled: _traceSelectActive && _editingLayer == _layerMission
+                cursorShape: Qt.CrossCursor
+                acceptedButtons: Qt.LeftButton
+
+                property bool _tracing: false
+                property int _minDist: 8
+
+                onPressed: (mouse) => {
+                    mouse.accepted = true
+                    _tracing = true
+                    var coord = editorMap.toCoordinate(Qt.point(mouse.x, mouse.y), false)
+                    if (coord && coord.isValid) {
+                        fieldTraceOverlay.addVertex(coord)
+                        _traceCanvas.requestPaint()
+                    }
+                }
+
+                onPositionChanged: (mouse) => {
+                    if (_tracing) {
+                        var verts = fieldTraceOverlay._vertices
+                        var lastScreen = editorMap.fromCoordinate(verts[verts.length - 1], false)
+                        if (lastScreen && !isNaN(lastScreen.x)) {
+                            var dx = mouse.x - lastScreen.x
+                            var dy = mouse.y - lastScreen.y
+                            if (Math.sqrt(dx * dx + dy * dy) >= _minDist) {
+                                var coord = editorMap.toCoordinate(Qt.point(mouse.x, mouse.y), false)
+                                if (coord && coord.isValid) {
+                                    fieldTraceOverlay.addVertex(coord)
+                                    _traceCanvas.requestPaint()
+                                }
+                            }
+                        }
+                        mouse.accepted = true
+                    }
+                }
+
+                onReleased: (mouse) => {
+                    if (_tracing) {
+                        _tracing = false
+                        mouse.accepted = true
+                        _traceCanvas.requestPaint()
+                        if (fieldTraceOverlay._vertices.length >= 3) {
+                            fieldTraceOverlay.finishPolygon()
+                        } else {
+                            fieldTraceOverlay.cancel()
+                        }
+                    }
+                }
+            }
+        }
+
+        FieldBoxSelectOverlay {
+            id: fieldTraceOverlay
+            anchors.fill: parent
+            map: editorMap
+            active: _traceSelectActive
+
+            onVisualsCleared: {
+                _traceCanvas.requestPaint()
+            }
+
+            onPolygonDrawn: (coordinates) => {
+                var latSum = 0, lonSum = 0, count = 0
+                for (var ci = 0; ci < coordinates.length; ci++) {
+                    latSum += coordinates[ci].latitude
+                    lonSum += coordinates[ci].longitude
+                    count++
+                }
+                var centerCoord = QtPositioning.coordinate(latSum / count, lonSum / count)
+
+                _fieldCounter++
+                var fieldLabel = qsTr("Field-%1").arg(String(_fieldCounter).padStart(2, '0'))
+
+                var nextIndex = _missionController.currentPlanViewVIIndex + 1
+                var item = _missionController.insertComplexMissionItem("Survey", centerCoord, nextIndex, true /* makeCurrentItem */)
+                if (item) {
+                    item.fieldLabel = fieldLabel
+                    var poly = item.surveyAreaPolygon
+                    poly.clear()
+                    for (var ci2 = 0; ci2 < coordinates.length; ci2++) {
+                        poly.appendVertex(coordinates[ci2])
+                    }
+                    item.autoDetectFarmland()
+                }
+            }
+        }
+
         //-----------------------------------------------------------
         // Left tool strip
         ToolStrip {
@@ -432,6 +575,12 @@ Item {
                 value: _addROIOnClick
             }
 
+            Binding {
+                target: traceSelectButton
+                property: "checked"
+                value: _traceSelectActive
+            }
+
             ToolStripActionList {
                 id: toolStripActionList
                 model: [
@@ -453,6 +602,21 @@ Item {
                         onTriggered: {
                             if (_singleComplexItem) {
                                 insertComplexItemAfterCurrent(_missionController.complexMissionItems[0].canonicalName)
+                            }
+                        }
+                    },
+                    ToolStripAction {
+                        id: traceSelectButton
+                        text: qsTr("Trace")
+                        iconSource: "/qmlimages/MapDrawShape.svg"
+                        enabled: _homePositionSet
+                        visible: toolStrip._isMissionLayer
+                        checkable: true
+                        onTriggered: {
+                            _traceSelectActive = !_traceSelectActive
+                            if (_traceSelectActive) {
+                                _addWaypointOnClick = false
+                                _addROIOnClick = false
                             }
                         }
                     },

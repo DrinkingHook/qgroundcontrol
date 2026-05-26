@@ -1,4 +1,6 @@
 #include "SurveyComplexItem.h"
+#include "FarmlandTileHelper.h"
+#include "FarmlandDetector.h"
 #include "JsonParsing.h"
 #include "QGCGeo.h"
 #include "QGCQGeoCoordinate.h"
@@ -14,6 +16,9 @@
 #include <QtGui/QPolygonF>
 #include <QtCore/QJsonArray>
 #include <QtCore/QLineF>
+#include <QtCore/qmath.h>
+#include <cmath>
+#include <algorithm>
 
 QGC_LOGGING_CATEGORY(SurveyComplexItemLog, "Plan.SurveyComplexItem")
 
@@ -73,6 +78,33 @@ void SurveyComplexItem::savePreset(const QString& presetName)
     _savePresetJson(presetName, saveObject);
 }
 
+void SurveyComplexItem::setFieldLabel(const QString& label)
+{
+    if (_fieldLabel != label) {
+        _fieldLabel = label;
+        emit fieldLabelChanged();
+        emit commandDescriptionChanged();
+        emit abbreviationChanged();
+    }
+}
+
+QString SurveyComplexItem::commandDescription(void) const
+{
+    if (!_fieldLabel.isEmpty()) {
+        return _fieldLabel;
+    }
+    return tr("Survey");
+}
+
+QString SurveyComplexItem::abbreviation(void) const
+{
+    if (!_fieldLabel.isEmpty()) {
+        // Extract number suffix from field label
+        return _fieldLabel;
+    }
+    return tr("S");
+}
+
 void SurveyComplexItem::_saveCommon(QJsonObject& saveObject)
 {
     TransectStyleComplexItem::_save(saveObject);
@@ -84,6 +116,7 @@ void SurveyComplexItem::_saveCommon(QJsonObject& saveObject)
     saveObject[_jsonFlyAlternateTransectsKey] =                 _flyAlternateTransectsFact.rawValue().toBool();
     saveObject[_jsonSplitConcavePolygonsKey] =                  _splitConcavePolygonsFact.rawValue().toBool();
     saveObject[_jsonEntryPointKey] =                            _entryPoint;
+    saveObject[_jsonFieldLabelKey] =                            _fieldLabel;
 
     // Polygon shape
     _surveyAreaPolygon.saveToJson(saveObject);
@@ -203,6 +236,7 @@ bool SurveyComplexItem::_loadV4V5(const QJsonObject& complexObject, int sequence
     }
 
     _entryPoint = complexObject[_jsonEntryPointKey].toInt();
+    _fieldLabel = complexObject[_jsonFieldLabelKey].toString();
 
     _ignoreRecalc = false;
 
@@ -1334,6 +1368,222 @@ void SurveyComplexItem::rotateEntryPoint(void)
     _rebuildTransects();
 
     setDirty(true);
+}
+
+void SurveyComplexItem::autoDetectFarmland()
+{
+    _setFarmlandDetecting(true);
+    emit farmlandDetectionStarted();
+
+    if (!_tileHelper) {
+        _tileHelper = new FarmlandTileHelper(this);
+        connect(_tileHelper, &FarmlandTileHelper::downloadFinished, this, &SurveyComplexItem::_onTileDownloadFinished);
+        connect(_tileHelper, &FarmlandTileHelper::downloadFailed, this, &SurveyComplexItem::_onTileDownloadFailed);
+    }
+
+    if (!_detector) {
+        _detector = new FarmlandDetector(this);
+    }
+
+    QGeoCoordinate center;
+    double radiusMeters = _defaultDetectionRadius;
+
+    if (_surveyAreaPolygon.isValid()) {
+        QList<QGeoCoordinate> coords = _surveyAreaPolygon.coordinateList();
+        double minLat = 90.0, maxLat = -90.0;
+        double minLon = 180.0, maxLon = -180.0;
+        for (const auto& c : coords) {
+            if (!c.isValid()) continue;
+            minLat = std::min(minLat, c.latitude());
+            maxLat = std::max(maxLat, c.latitude());
+            minLon = std::min(minLon, c.longitude());
+            maxLon = std::max(maxLon, c.longitude());
+        }
+        if (minLat <= maxLat && minLon <= maxLon &&
+            std::isfinite(minLat) && std::isfinite(maxLat) &&
+            std::isfinite(minLon) && std::isfinite(maxLon)) {
+            center = QGeoCoordinate((minLat + maxLat) / 2.0, (minLon + maxLon) / 2.0);
+            QGeoCoordinate neBound(maxLat, maxLon);
+            double radius = center.distanceTo(neBound);
+            if (std::isfinite(radius) && radius > 10.0) {
+                radiusMeters = radius;
+            }
+        } else {
+            center = _surveyAreaPolygon.center();
+        }
+    } else {
+        center = _surveyAreaPolygon.center();
+    }
+
+    if (!center.isValid() || !std::isfinite(radiusMeters) || radiusMeters <= 0.0) {
+        _setFarmlandDetecting(false);
+        emit farmlandDetectionFinished(false, QStringLiteral("Invalid detection area"));
+        return;
+    }
+
+    _tileHelper->startDownload(center, radiusMeters);
+}
+
+void SurveyComplexItem::_onTileDownloadFinished(const FarmlandTileHelper::TileResult& result)
+{
+    _setFarmlandDetecting(false);
+
+    // Crop the stitched image to the user's original polygon bounds
+    QRect cropRect;
+    QImage croppedImage;
+
+    if (_surveyAreaPolygon.isValid() && _surveyAreaPolygon.count() >= 3) {
+        QList<QGeoCoordinate> polyCoords = _surveyAreaPolygon.coordinateList();
+        double minPx = static_cast<double>(result.image.width());
+        double minPy = static_cast<double>(result.image.height());
+        double maxPx = 0.0;
+        double maxPy = 0.0;
+
+        for (const auto& coord : polyCoords) {
+            if (!coord.isValid()) continue;
+            QPointF pt = _geoToPixel(coord, result);
+            minPx = std::min(minPx, static_cast<double>(pt.x()));
+            minPy = std::min(minPy, static_cast<double>(pt.y()));
+            maxPx = std::max(maxPx, static_cast<double>(pt.x()));
+            maxPy = std::max(maxPy, static_cast<double>(pt.y()));
+        }
+
+        int cx = std::max(0, static_cast<int>(std::floor(minPx)));
+        int cy = std::max(0, static_cast<int>(std::floor(minPy)));
+        int cw = std::min(result.image.width() - cx, static_cast<int>(std::ceil(maxPx - minPx)));
+        int ch = std::min(result.image.height() - cy, static_cast<int>(std::ceil(maxPy - minPy)));
+
+        if (cw > 10 && ch > 10) {
+            croppedImage = result.image.copy(cx, cy, cw, ch);
+            cropRect = QRect(cx, cy, cw, ch);
+        }
+    }
+
+    if (croppedImage.isNull()) {
+        croppedImage = result.image;
+        cropRect = QRect(0, 0, result.image.width(), result.image.height());
+    }
+
+    // Build prior polygon in cropped-image coordinates from user's drawn polygon
+    QList<QPointF> priorPolygonPx;
+    if (_surveyAreaPolygon.isValid()) {
+        QList<QGeoCoordinate> polyCoords = _surveyAreaPolygon.coordinateList();
+        for (const auto& coord : polyCoords) {
+            if (!coord.isValid()) continue;
+            QPointF fullPx = _geoToPixel(coord, result);
+            if (std::isfinite(fullPx.x()) && std::isfinite(fullPx.y())) {
+                priorPolygonPx.append(QPointF(fullPx.x() - cropRect.x(), fullPx.y() - cropRect.y()));
+            }
+        }
+    }
+
+    FarmlandDetector::DetectionResult detectResult = priorPolygonPx.size() >= 3
+        ? _detector->detectFarmland(croppedImage, priorPolygonPx)
+        : _detector->detectFarmland(croppedImage);
+
+    if (!detectResult.success) {
+        emit farmlandDetectionFinished(false, detectResult.errorMsg);
+        return;
+    }
+
+    // Offset detected pixels back to full-image coordinates
+    for (int i = 0; i < detectResult.imagePolygon.size(); i++) {
+        detectResult.imagePolygon[i] += QPointF(cropRect.x(), cropRect.y());
+    }
+
+    QList<QGeoCoordinate> coords;
+    for (const QPointF& pt : detectResult.imagePolygon) {
+        QGeoCoordinate geo = _pixelToGeo(pt, result);
+        if (geo.isValid()) {
+            coords.append(geo);
+        }
+    }
+
+    if (coords.size() < 3) {
+        emit farmlandDetectionFinished(false, QStringLiteral("Too few valid coordinates (%1)").arg(coords.size()));
+        return;
+    }
+
+    // Debug: log first coordinate
+    const QGeoCoordinate& first = coords.first();
+    qDebug() << "FarmlandDetect: polygon at" << first.latitude() << first.longitude()
+             << "image" << result.image.width() << "x" << result.image.height()
+             << "crop" << cropRect.width() << "x" << cropRect.height()
+             << "tiles" << result.tilesX0 << result.tilesY0 << result.tilesX1 << result.tilesY1
+             << "zoom" << result.zoomLevel;
+
+    _surveyAreaPolygon.setPath(coords);
+    _surveyAreaPolygon.setDirty(true);
+    _rebuildTransects();
+
+    emit farmlandDetectionFinished(true, QStringLiteral("Detection complete: %1 vertices").arg(coords.size()));
+}
+
+void SurveyComplexItem::_onTileDownloadFailed(const QString& error)
+{
+    _setFarmlandDetecting(false);
+    emit farmlandDetectionFinished(false, QStringLiteral("Tile download failed: %1").arg(error));
+}
+
+void SurveyComplexItem::_setFarmlandDetecting(bool detecting)
+{
+    if (_farmlandDetecting != detecting) {
+        _farmlandDetecting = detecting;
+        emit farmlandDetectingChanged();
+    }
+}
+
+QGeoCoordinate SurveyComplexItem::_pixelToGeo(const QPointF& pixel, const FarmlandTileHelper::TileResult& tileInfo) const
+{
+    if (tileInfo.image.width() == 0 || tileInfo.image.height() == 0) {
+        return QGeoCoordinate();
+    }
+
+    // Use tile coordinates directly for accurate Web Mercator conversion
+    double n = static_cast<double>(1 << tileInfo.zoomLevel);
+    double tileXF = static_cast<double>(tileInfo.tilesX0) +
+        pixel.x() / static_cast<double>(tileInfo.image.width()) *
+        static_cast<double>(tileInfo.tilesX1 - tileInfo.tilesX0 + 1);
+    double tileYF = static_cast<double>(tileInfo.tilesY0) +
+        pixel.y() / static_cast<double>(tileInfo.image.height()) *
+        static_cast<double>(tileInfo.tilesY1 - tileInfo.tilesY0 + 1);
+
+    double lon = tileXF / n * 360.0 - 180.0;
+    double lat = std::atan(std::sinh(M_PI - (tileYF / n) * 2.0 * M_PI)) * 180.0 / M_PI;
+
+    if (!std::isfinite(lat) || !std::isfinite(lon)) {
+        return QGeoCoordinate();
+    }
+
+    lat = std::clamp(lat, -90.0, 90.0);
+    lon = std::clamp(lon, -180.0, 180.0);
+
+    return QGeoCoordinate(lat, lon);
+}
+
+QPointF SurveyComplexItem::_geoToPixel(const QGeoCoordinate& geo, const FarmlandTileHelper::TileResult& tileInfo) const
+{
+    if (tileInfo.image.width() == 0 || tileInfo.image.height() == 0) {
+        return QPointF();
+    }
+
+    double n = static_cast<double>(1 << tileInfo.zoomLevel);
+
+    double tileXF = (geo.longitude() + 180.0) / 360.0 * n;
+    double phi = geo.latitude() * M_PI / 180.0;
+    double tileYF = (1.0 - std::log(std::tan(phi) + 1.0 / std::cos(phi)) / M_PI) / 2.0 * n;
+
+    double numTilesX = static_cast<double>(tileInfo.tilesX1 - tileInfo.tilesX0 + 1);
+    double numTilesY = static_cast<double>(tileInfo.tilesY1 - tileInfo.tilesY0 + 1);
+
+    double px = (tileXF - static_cast<double>(tileInfo.tilesX0)) / numTilesX * static_cast<double>(tileInfo.image.width());
+    double py = (tileYF - static_cast<double>(tileInfo.tilesY0)) / numTilesY * static_cast<double>(tileInfo.image.height());
+
+    if (!std::isfinite(px) || !std::isfinite(py)) {
+        return QPointF();
+    }
+
+    return QPointF(px, py);
 }
 
 double SurveyComplexItem::timeBetweenShots(void)

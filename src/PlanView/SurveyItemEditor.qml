@@ -14,6 +14,7 @@ TransectStyleComplexItemEditor {
     transectValuesHeaderName:       qsTr("Transects")
     transectValuesComponent:        _transectValuesComponent
     presetsTransectValuesComponent: _transectValuesComponent
+    extraFooterComponent:           _autoDetectComponent
 
     property real   _margin:        ScreenTools.defaultFontPixelWidth / 2
     property var    _missionItem:   missionItem
@@ -88,6 +89,50 @@ TransectStyleComplexItemEditor {
                         visible:    _vehicle ? (_vehicle.fixedWing || _vehicle.vtol) : false
                     }
                 ]
+            }
+
+            Item {
+                Layout.columnSpan:  2
+                Layout.fillWidth:   true
+                height:             1
+            }
+        }
+    }
+
+    Component {
+        id: _autoDetectComponent
+
+        ColumnLayout {
+            Layout.fillWidth:       true
+            Layout.leftMargin:      _margin
+            Layout.rightMargin:     _margin
+
+            QGCButton {
+                Layout.fillWidth:   true
+                Layout.alignment:   Qt.AlignHCenter
+                text:               missionItem.farmlandDetecting ? qsTr("Detecting...") : qsTr("Auto Detect")
+                enabled:            !missionItem.farmlandDetecting
+                onClicked: missionItem.autoDetectFarmland()
+            }
+
+            QGCLabel {
+                id:                 _detectionResult
+                Layout.fillWidth:   true
+                wrapMode:           Text.WordWrap
+                visible:            text !== ""
+                property bool _detectionSuccess: false
+
+                Connections {
+                    target: missionItem
+                    function onFarmlandDetectionStarted() {
+                        _detectionResult.text = ""
+                    }
+                    function onFarmlandDetectionFinished(success, message) {
+                        _detectionResult._detectionSuccess = success
+                        _detectionResult.text = message
+                        _detectionResult.color = success ? qgcPal.colorGreen : qgcPal.warningText
+                    }
+                }
             }
         }
     }

@@ -23,6 +23,7 @@ Rectangle {
     property string transectValuesHeaderName:       _internalError
     property var    transectValuesComponent:        undefined
     property var    presetsTransectValuesComponent: undefined
+    property var    extraFooterComponent:           undefined
 
     readonly property string _internalError: "Internal Error"
 
@@ -242,6 +243,13 @@ Rectangle {
                 }
             } // Main editing column
         } // Top level  Column
+
+        Loader {
+            Layout.fillWidth:   true
+            Layout.alignment:   Qt.AlignHCenter
+            visible:            !!extraFooterComponent
+            sourceComponent:    extraFooterComponent
+        }
 
         QGCPopupDialogFactory {
             id: savePresetDialogFactory

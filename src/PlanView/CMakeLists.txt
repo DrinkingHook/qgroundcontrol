@@ -15,6 +15,7 @@ qt_add_qml_module(PlanViewModule
         CameraSection.qml
         CorridorScanEditor.qml
         CorridorScanMapVisual.qml
+        FieldBoxSelectOverlay.qml
         FWLandingPatternEditor.qml
         FWLandingPatternMapVisual.qml
         GeoFenceEditor.qml
