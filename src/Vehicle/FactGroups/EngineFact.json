@@ -1,0 +1,79 @@
+{
+  "version": 1,
+  "fileType": "FactMetaData",
+  "QGC.MetaData.Facts": [
+    {
+      "name": "oil_pressure",
+      "shortDesc": "Oil Pressure",
+      "type": "uint16",
+      "units": "cPa"
+    },
+    {
+      "name": "lube_pressure",
+      "shortDesc": "Lube Pressure",
+      "type": "uint16",
+      "units": "cPa"
+    },
+    {
+      "name": "fuel_quantity",
+      "shortDesc": "Fuel Quantity",
+      "type": "uint16",
+      "units": "cL"
+    },
+    {
+      "name": "coolant_temp",
+      "shortDesc": "Coolant Temp",
+      "type": "uint16",
+      "units": "cdegC"
+    },
+    {
+      "name": "oil_temp",
+      "shortDesc": "Oil Temp",
+      "type": "uint16",
+      "units": "cdegC"
+    },
+    {
+      "name": "turbo_pressure",
+      "shortDesc": "Turbo Pressure",
+      "type": "uint16",
+      "units": "cPa"
+    },
+    {
+      "name": "egt0",
+      "shortDesc": "Egt 0",
+      "type": "uint16",
+      "units": "cdegC"
+    },
+    {
+      "name": "egt1",
+      "shortDesc": "Egt 1",
+      "type": "uint16",
+      "units": "cdegC"
+    },
+    {
+      "name": "egt2",
+      "shortDesc": "Egt 2",
+      "type": "uint16",
+      "units": "cdegC"
+    },
+    {
+      "name": "egt3",
+      "shortDesc": "Egt 3",
+      "type": "uint16",
+      "units": "cdegC"
+    },
+    {
+      "name": "lambda",
+      "shortDesc": "Lambda",
+      "type": "float",
+      "decimalPlaces": 2,
+      "units": "ratio"
+    },
+    {
+      "name": "gearbox_oil_temp",
+      "shortDesc": "Gearbox Oil Temp",
+      "type": "uint16",
+      "units": "cdegC"
+    }
+  ]
+}

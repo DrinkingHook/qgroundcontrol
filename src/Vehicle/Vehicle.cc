@@ -78,6 +78,7 @@
 #include "GimbalController.h"
 #include "MavlinkSettings.h"
 #include "APM.h"
+#include "VehicleEngineFactGroup.h"
 
 #ifdef QT_DEBUG
 #include "MockLink.h"
@@ -328,6 +329,7 @@ void Vehicle::_commonInit(LinkInterface* link)
     _radioStatusFactGroup           = new RadioStatusFactGroup(this);
     _batteryFactGroupListModel      = new BatteryFactGroupListModel(this);
     _escStatusFactGroupListModel    = new EscStatusFactGroupListModel(this);
+    _engineFactGroup                = new VehicleEngineFactGroup(this);
 
     if (!_offlineEditingVehicle) {
         _terrainProtocolHandler = new TerrainProtocolHandler(this, _terrainFactGroup, this);
@@ -360,6 +362,7 @@ void Vehicle::_commonInit(LinkInterface* link)
     _addFactGroup(_rpmFactGroup,               _rpmFactGroupName);
     _addFactGroup(_terrainFactGroup,           _terrainFactGroupName);
     _addFactGroup(_radioStatusFactGroup,       _radioStatusFactGroupName);
+    _addFactGroup(_engineFactGroup,            _engineFactGroupName);
 
     // Add firmware-specific fact groups, if provided
     QMap<QString, FactGroup*>* fwFactGroups = _firmwarePlugin->factGroups();
@@ -426,6 +429,7 @@ FactGroup* Vehicle::generatorFactGroup()            { return _generatorFactGroup
 FactGroup* Vehicle::efiFactGroup()                  { return _efiFactGroup; }
 FactGroup* Vehicle::rpmFactGroup()                  { return _rpmFactGroup; }
 FactGroup* Vehicle::radioStatusFactGroup()          { return _radioStatusFactGroup; }
+FactGroup* Vehicle::engineFactGroup()                 { return _engineFactGroup; }
 
 QmlObjectListModel* Vehicle::batteries()            { return _batteryFactGroupListModel; }
 QmlObjectListModel* Vehicle::escs()                 { return _escStatusFactGroupListModel; }

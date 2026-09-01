@@ -82,6 +82,7 @@ class TerrainProtocolHandler;
 class TrajectoryPoints;
 class VehicleObjectAvoidance;
 class VehicleSupports;
+class VehicleEngineFactGroup;
 
 class Vehicle : public VehicleFactGroup, public VehicleTypes
 {
@@ -567,6 +568,7 @@ public:
     FactGroup* efiFactGroup                 ();
     FactGroup* radioStatusFactGroup         ();
     FactGroup* rpmFactGroup                 ();
+    FactGroup* engineFactGroup              ();
 
     QmlObjectListModel* batteries           ();
     QmlObjectListModel* escs                ();
@@ -1095,6 +1097,7 @@ public:
     const QString _efiFactGroupName =                QStringLiteral("efi");
     const QString _rpmFactGroupName =                QStringLiteral("rpm");
     const QString _radioStatusFactGroupName =        QStringLiteral("radioStatus");
+    const QString _engineFactGroupName =              QStringLiteral("engine");
 
     VehicleFactGroup*               _vehicleFactGroup;
     VehicleGPSFactGroup*                _gpsFactGroup               = nullptr;
@@ -1115,6 +1118,7 @@ public:
     VehicleRPMFactGroup*                _rpmFactGroup               = nullptr;
     TerrainFactGroup*                   _terrainFactGroup           = nullptr;
     RadioStatusFactGroup*               _radioStatusFactGroup       = nullptr;
+    VehicleEngineFactGroup*             _engineFactGroup            = nullptr;
 
     // Live SERVO_OUTPUT_RAW values (microseconds). Indexed 0..15 -> SERVO1..SERVO16.
     QVector<int>                       _servoOutputRawValues = QVector<int>(16, -1);
