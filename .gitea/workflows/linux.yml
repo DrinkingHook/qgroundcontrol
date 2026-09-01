@@ -1,0 +1,42 @@
+name: Linux Build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Setup build environment
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            qt6-base-dev qt6-declarative-dev qt6-tools-dev qt6-svg-dev \
+            libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev \
+            libgstreamer-plugins-good1.0-dev libgstreamer-plugins-bad1.0-dev \
+            cmake ninja-build libsdl2-dev libusb-1.0-0-dev
+
+      - name: Configure and Build
+        env:
+          QT_ROOT_DIR: /usr
+          CMAKE_PREFIX_PATH: /usr/lib/x86_64-linux-gnu/cmake
+        run: |
+          cmake --preset Linux
+          cmake --build --preset Linux
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QGroundControl-linux
+          path: build/Linux/Release/

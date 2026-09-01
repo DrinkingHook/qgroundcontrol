@@ -1,0 +1,100 @@
+name: Windows Build
+
+on:
+  push:
+    branches:
+      - master
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      build_type:
+        description: "Build type"
+        required: false
+        default: "Release"
+        type: choice
+        options:
+          - Release
+          - Debug
+
+jobs:
+  build:
+    name: Build Windows ${{ matrix.build_type }}
+    runs-on: windows-2022
+    timeout-minutes: 120
+
+    strategy:
+      fail-fast: false
+      matrix:
+        build_type: ["${{ inputs.build_type || 'Release' }}"]
+
+    defaults:
+      run:
+        shell: pwsh
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install dependencies
+        run: |
+          # Install Qt6 using aqtinstall
+          python -m pip install -U pip setuptools
+          python -m pip install aqtinstall
+
+          # Install Qt 6.11.1
+          mkdir -p C:\Qt
+          aqt install-qt windows desktop 6.11.1 win64_msvc2022_64 -O C:\Qt
+
+          # Install GStreamer
+          # Using the official GStreamer installer
+          $gstUrl = "https://gstreamer.freedesktop.org/data/pkg/windows/1.24.4/msvc/gstreamer-1.0-msvc-x86_64-1.24.4.msi"
+          $gstInstaller = "$env:TEMP\gstreamer.msi"
+          Invoke-WebRequest -Uri $gstUrl -OutFile $gstInstaller
+          Start-Process msiexec.exe -ArgumentList "/i $gstInstaller /qn" -Wait
+
+          # Install NSIS for installer packaging
+          choco install nsis -y
+
+      - name: Setup environment
+        run: |
+          # Set Qt paths
+          $qtPath = "C:\Qt\6.11.1\msvc2022_64"
+          "QT_ROOT_DIR=$qtPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "CMAKE_PREFIX_PATH=$qtPath" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "PATH=$qtPath\bin;$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+          # Set GStreamer paths
+          "GSTREAMER_1_0_ROOT_MSVC_X86_64=C:\gstreamer" | Out-File -FilePath $env:GITHUB_ENV -Append
+          "PATH=C:\gstreamer\bin;$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append
+
+      - name: Configure CMake
+        run: |
+          $buildDir = "${{ runner.temp }}\build-windows"
+          mkdir -p $buildDir
+          cmake -B $buildDir `
+            -G "Visual Studio 17 2022" -A x64 `
+            -DCMAKE_PREFIX_PATH="${env:CMAKE_PREFIX_PATH}" `
+            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} `
+            -DQGC_ENABLE_GST_VIDEOSTREAMING=ON
+
+      - name: Build
+        run: |
+          $buildDir = "${{ runner.temp }}\build-windows"
+          cmake --build $buildDir --config ${{ matrix.build_type }} --parallel
+
+      - name: Create Installer
+        if: matrix.build_type == 'Release'
+        run: |
+          $buildDir = "${{ runner.temp }}\build-windows"
+          cmake --install $buildDir --config ${{ matrix.build_type }}
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: QGroundControl-windows-${{ matrix.build_type }}
+          path: |
+            ${{ runner.temp }}/build-windows/${{ matrix.build_type }}/QGroundControl.exe
+            ${{ runner.temp }}/build-windows/${{ matrix.build_type }}/*.msi
+          if-no-files-found: ignore
