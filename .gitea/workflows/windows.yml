@@ -18,83 +18,145 @@ on:
 
 jobs:
   build:
-    name: Build Windows ${{ matrix.build_type }}
-    runs-on: windows-2022
-    timeout-minutes: 120
+    name: Build Windows ${{ inputs.build_type || 'Release' }}
 
-    strategy:
-      fail-fast: false
-      matrix:
-        build_type: ["${{ inputs.build_type || 'Release' }}"]
+    # 你的 Windows Gitea Runner
+    runs-on: windows-2022
+
+    timeout-minutes: 120
 
     defaults:
       run:
         shell: pwsh
 
     steps:
+      # ------------------------------------------------------------
+      # Checkout
+      # ------------------------------------------------------------
       - name: Checkout
         uses: actions/checkout@v4
         with:
           fetch-depth: 1
 
-      - name: Install dependencies
-        run: |
-          # Install Qt6 using aqtinstall
-          python -m pip install -U pip setuptools
-          python -m pip install aqtinstall
+      # ------------------------------------------------------------
+      # QGC 官方 Build Setup
+      #
+      # 这里会根据 .github/build-config.json：
+      #   - 安装/配置 Python 依赖
+      #   - 安装 Qt 6.11.1
+      #   - 配置 MSVC
+      #   - 配置 QGC 所需构建环境
+      #
+      # 不再自己 aqt install-qt
+      # 不再自己下载 GStreamer
+      # ------------------------------------------------------------
+      - name: Build Setup
+        id: build-setup
+        uses: ./.github/actions/build-setup
+        with:
+          qt-host: windows
+          qt-arch: win64_msvc2022_64
+          build-type: ${{ inputs.build_type || 'Release' }}
 
-          # Install Qt 6.11.1
-          mkdir -p C:\Qt
-          aqt install-qt windows desktop 6.11.1 win64_msvc2022_64 -O C:\Qt
-
-          # Install GStreamer
-          # Using the official GStreamer installer
-          $gstUrl = "https://gstreamer.freedesktop.org/data/pkg/windows/1.24.4/msvc/gstreamer-1.0-msvc-x86_64-1.24.4.msi"
-          $gstInstaller = "$env:TEMP\gstreamer.msi"
-          Invoke-WebRequest -Uri $gstUrl -OutFile $gstInstaller
-          Start-Process msiexec.exe -ArgumentList "/i $gstInstaller /qn" -Wait
-
-          # Install NSIS for installer packaging
-          choco install nsis -y
-
-      - name: Setup environment
-        run: |
-          # Set Qt paths
-          $qtPath = "C:\Qt\6.11.1\msvc2022_64"
-          "QT_ROOT_DIR=$qtPath" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "CMAKE_PREFIX_PATH=$qtPath" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "PATH=$qtPath\bin;$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-          # Set GStreamer paths
-          "GSTREAMER_1_0_ROOT_MSVC_X86_64=C:\gstreamer" | Out-File -FilePath $env:GITHUB_ENV -Append
-          "PATH=C:\gstreamer\bin;$env:PATH" | Out-File -FilePath $env:GITHUB_ENV -Append
-
-      - name: Configure CMake
-        run: |
-          $buildDir = "${{ runner.temp }}\build-windows"
-          mkdir -p $buildDir
-          cmake -B $buildDir `
-            -G "Visual Studio 17 2022" -A x64 `
-            -DCMAKE_PREFIX_PATH="${env:CMAKE_PREFIX_PATH}" `
-            -DCMAKE_BUILD_TYPE=${{ matrix.build_type }} `
+      # ------------------------------------------------------------
+      # Configure
+      # ------------------------------------------------------------
+      - name: Configure
+        uses: ./.github/actions/cmake-configure
+        with:
+          build-dir: ${{ runner.temp }}/build
+          build-type: ${{ inputs.build_type || 'Release' }}
+          preset: Windows
+          extra-args: >-
             -DQGC_ENABLE_GST_VIDEOSTREAMING=ON
 
+      # ------------------------------------------------------------
+      # Resolve GStreamer
+      #
+      # GStreamer 由 QGC 的 CMake 配置自动处理。
+      # 不再写死 gstreamer.freedesktop.org 下载 URL。
+      # ------------------------------------------------------------
+      - name: Resolve GStreamer root
+        id: gst-root
+        shell: bash
+        run: |
+          python3 "${GITHUB_WORKSPACE}/.github/scripts/cmake_helper.py" cache-var \
+            --build-dir "${RUNNER_TEMP}/build" \
+            --name GStreamer_ROOT_DIR \
+            --required \
+            --output-key gst_root
+
+      - name: Add GStreamer to PATH
+        shell: bash
+        env:
+          GST_ROOT: ${{ steps.gst-root.outputs.gst_root }}
+        run: |
+          echo "${GST_ROOT}/bin" >> "$GITHUB_PATH"
+
+      # ------------------------------------------------------------
+      # Build
+      # ------------------------------------------------------------
       - name: Build
-        run: |
-          $buildDir = "${{ runner.temp }}\build-windows"
-          cmake --build $buildDir --config ${{ matrix.build_type }} --parallel
+        uses: ./.github/actions/cmake-build
+        with:
+          build-dir: ${{ runner.temp }}/build
+          build-type: ${{ inputs.build_type || 'Release' }}
 
+      # ------------------------------------------------------------
+      # Verify executable
+      # ------------------------------------------------------------
+      - name: Verify Executable
+        if: (inputs.build_type || 'Release') == 'Release'
+        uses: ./.github/actions/verify-executable
+        with:
+          binary-path: ${{ runner.temp }}/build/Release/QGroundControl.exe
+          type: exe
+          build-dir: ${{ runner.temp }}/build
+
+      # ------------------------------------------------------------
+      # Create installer
+      # ------------------------------------------------------------
       - name: Create Installer
-        if: matrix.build_type == 'Release'
-        run: |
-          $buildDir = "${{ runner.temp }}\build-windows"
-          cmake --install $buildDir --config ${{ matrix.build_type }}
+        uses: ./.github/actions/cmake-install
+        with:
+          build-dir: ${{ runner.temp }}\build
+          build-type: ${{ inputs.build_type || 'Release' }}
 
+      # ------------------------------------------------------------
+      # Verify installer
+      # ------------------------------------------------------------
+      - name: Verify Installer
+        if: (inputs.build_type || 'Release') == 'Release'
+        shell: pwsh
+        run: |
+          $buildDir = "${{ runner.temp }}\build"
+
+          $installer = Get-ChildItem `
+            -Path $buildDir `
+            -Filter "*installer*.exe" `
+            -Recurse |
+            Select-Object -First 1
+
+          if (-not $installer) {
+            Write-Error "QGroundControl installer not found."
+            Get-ChildItem -Path $buildDir -Recurse
+            exit 1
+          }
+
+          Write-Host "Installer found:"
+          Write-Host $installer.FullName
+
+      # ------------------------------------------------------------
+      # Upload artifact
+      #
+      # Gitea Actions 支持 actions/upload-artifact。
+      # ------------------------------------------------------------
       - name: Upload artifact
+        if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: QGroundControl-windows-${{ matrix.build_type }}
+          name: QGroundControl-windows-${{ inputs.build_type || 'Release' }}
           path: |
-            ${{ runner.temp }}/build-windows/${{ matrix.build_type }}/QGroundControl.exe
-            ${{ runner.temp }}/build-windows/${{ matrix.build_type }}/*.msi
-          if-no-files-found: ignore
+            ${{ runner.temp }}/build/**/*installer*.exe
+            ${{ runner.temp }}/build/Release/QGroundControl.exe
+          if-no-files-found: warn
