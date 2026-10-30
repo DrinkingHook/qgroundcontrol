@@ -4,12 +4,10 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
-from ._helpers import load_script_module
+from setup import setup_vscode
 
 if TYPE_CHECKING:
     from pathlib import Path
-
-setup_vscode = load_script_module("setup/setup_vscode.py", "setup_vscode")
 
 
 def test_install_vscode_templates_copies_missing_files_without_overwriting(tmp_path: Path) -> None:
@@ -31,3 +29,18 @@ def test_install_vscode_templates_copies_missing_files_without_overwriting(tmp_p
     (vscode_dir / "launch.json").unlink()
     assert setup_vscode.install_vscode_templates(vscode_dir, {"launch"}) == []
     assert not (vscode_dir / "launch.json").exists()
+
+
+def test_container_interpreter_only_updates_new_settings(tmp_path):
+    import json
+
+    from setup.setup_vscode import TEMPLATES, install_vscode_templates
+
+    for template, _destination in TEMPLATES:
+        (tmp_path / template).write_text('{"cmake.useCMakePresets": "always"}')
+    install_vscode_templates(tmp_path, python_interpreter="/opt/qgc-venv/bin/python")
+    settings = json.loads((tmp_path / "settings.json").read_text())
+    assert settings["cmake.useCMakePresets"] == "always"
+    assert settings["python.defaultInterpreterPath"] == "/opt/qgc-venv/bin/python"
+    install_vscode_templates(tmp_path, python_interpreter="different")
+    assert json.loads((tmp_path / "settings.json").read_text()) == settings

@@ -1,5 +1,7 @@
 #pragma once
 
+#include <optional>
+
 #include <QtCore/QByteArray>
 #include <QtCore/QFile>
 #include <QtCore/QHash>
@@ -17,7 +19,7 @@ class MockLinkFTP : public QObject
     Q_OBJECT
 
 public:
-    MockLinkFTP(uint8_t systemIdServer, uint8_t componentIdServer, MockLink *mockLink);
+    MockLinkFTP(quint32 systemIdServer, uint8_t componentIdServer, MockLink* mockLink);
     ~MockLinkFTP();
 
     /// Sets the list of files returned by the List command. Prepend names with F or D
@@ -26,7 +28,7 @@ public:
 
     /// Describes a simulated onboard log file served from the @MAV_LOG virtual directory.
     struct LogFile {
-        QString name;       ///< File name, e.g. "log_1.ulg"
+        QString name;       ///< File name, e.g. "log_1.ulg", or "<subdir>/log_1.ulg" to serve it from a subdirectory
         int size = 0;       ///< File size in bytes
         uint32_t mtime = 0; ///< Modification time (seconds since UNIX epoch UTC)
     };
@@ -45,6 +47,44 @@ public:
     /// Delays each burst read by delayMs to simulate a slow link. Runs on the
     /// MockLink worker thread so it paces transfers without blocking the main thread.
     void setBurstReadDelayMs(int delayMs) { _burstReadDelayMs = delayMs; }
+
+    /// Delays replies asynchronously so timeout tests can keep processing events.
+    void setResponseDelayMs(int delayMs) { _responseDelayMs = delayMs; }
+
+    /// When false, OpenFileRO of @PARAM/param.pck NAKs errno ENOENT, as PX4 without the virtual file does.
+    void setParamPckEnabled(bool enabled) { _paramPckEnabled = enabled; }
+
+    /// When true, OpenFileRO NAKs kErrNoSessionsAvailable while a read session is already open, as PX4 (single session) does.
+    void setSingleSessionEnforced(bool enforced) { _singleSessionEnforced = enforced; }
+
+    /// Opens a read session server-side without any client request, simulating a session left behind by a crashed GCS.
+    void openStaleSessionForTest();
+
+    /// When true, ResetSessions requests get no reply.
+    void setIgnoreResetSessions(bool ignore) { _ignoreResetSessions = ignore; }
+
+    /// Closes the read session server-side once burstCount burst responses have been served, as PX4's idle
+    /// timer does mid-transfer. Subsequent reads NAK kErrInvalidSession until the client re-opens. One-shot; 0 disables.
+    void setExpireSessionAfterBursts(int burstCount) { _expireSessionAfterBursts = burstCount; _burstsServed = 0; }
+
+    /// Drops the burst data packet at the given file offset, once, to force a hole the client must fill.
+    void setDropBurstPacketOnce(uint32_t offset) { _dropBurstPacketOffset = offset; _dropBurstPacketPending = true; }
+
+    /// Sends the burst data packet at the given file offset after the rest of its burst, once, keeping its
+    /// original sequence number, as a late packet from an earlier burst arrives on a real link.
+    void setReorderBurstPacketOnce(uint32_t offset) { _reorderBurstPacketOffset = offset; _reorderBurstPacketPending = true; }
+
+    /// Number of OpenFileRO requests acked since construction.
+    int openFileROCount() const { return _openFileROCount; }
+
+    /// Number of ReadFile (non-burst) requests received since construction.
+    int readFileCount() const { return _readFileCount; }
+
+    /// hdr.size of the most recent BurstReadFile request, -1 if none received yet.
+    int lastBurstReadRequestSize() const { return _lastBurstReadRequestSize; }
+
+    /// hdr.size of the most recent ReadFile request, -1 if none received yet.
+    int lastReadFileRequestSize() const { return _lastReadFileRequestSize; }
 
     /// Called to handle an FTP message
     void mavlinkMessageReceived(const mavlink_message_t &message);
@@ -75,8 +115,18 @@ public:
     void setErrorMode(ErrorMode_t errMode) { _errMode = errMode; };
 
     /// Controls whether the server implements the kCmdListDirectoryWithTime command. When false the
-    /// server Naks it with kErrUnknownCommand so the client fallback to kCmdListDirectory can be tested.
+    /// server Naks it (see setListDirectoryWithTimeNakError) so the client fallback to kCmdListDirectory can be tested.
     void setListDirectoryWithTimeSupported(bool supported) { _listDirectoryWithTimeSupported = supported; }
+
+    /// Error code used to Nak kCmdListDirectoryWithTime when unsupported. PX4 replies kErrUnknownCommand,
+    /// ArduPilot replies kErrFail.
+    void setListDirectoryWithTimeNakError(MavlinkFTP::ErrorCode_t error) { _listDirectoryWithTimeNakError = error; }
+
+    /// When true, kCmdListDirectoryWithTime directory entries under @MAV_LOG carry "\t0\t<mtime>", as MAVSDK sends.
+    void setLogDirEntriesWithTime(bool enabled) { _logDirEntriesWithTime = enabled; }
+
+    /// When true, @MAV_LOG listings start with "D." and "D.." entries, as ArduPilot sends.
+    void setLogDirDotEntries(bool enabled) { _logDirDotEntries = enabled; }
 
     /// Array of failure modes you can cycle through for testing. By looping through this array you can avoid
     /// hardcoding the specific error modes in your unit test. This way when new error modes are added your unit test
@@ -107,23 +157,36 @@ signals:
 
 private:
     /// Sends an Ack
-    void _sendAck(uint8_t targetSystemId, uint8_t targetComponentId, uint16_t seqNumber, MavlinkFTP::OpCode_t reqOpCode);
-    void _sendNak(uint8_t targetSystemId, uint8_t targetComponentId, MavlinkFTP::ErrorCode_t error, uint16_t seqNumber, MavlinkFTP::OpCode_t reqOpCode);
-    void _sendNakErrno(uint8_t targetSystemId, uint8_t targetComponentId, uint8_t nakErrno, uint16_t seqNumber, MavlinkFTP::OpCode_t reqOpCode);
+    void _sendAck(quint32 targetSystemId, uint8_t targetComponentId, uint16_t seqNumber,
+                  MavlinkFTP::OpCode_t reqOpCode);
+    void _sendNak(quint32 targetSystemId, uint8_t targetComponentId, MavlinkFTP::ErrorCode_t error, uint16_t seqNumber,
+                  MavlinkFTP::OpCode_t reqOpCode);
+    void _sendNakErrno(quint32 targetSystemId, uint8_t targetComponentId, uint8_t nakErrno, uint16_t seqNumber,
+                       MavlinkFTP::OpCode_t reqOpCode);
     /// Emits a Request through the messageReceived signal.
-    void _sendResponse(uint8_t targetSystemId, uint8_t targetComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    /// Handles List command requests. Only supports root folder paths.
-    /// File list returned is set using the setFileList method.
-    void _listCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber, bool withTime);
-    void _openCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    void _createFileCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    void _openFileWOCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    void _readCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    void _burstReadCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    void _removeFileCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    void _terminateCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
-    void _resetCommand(uint8_t senderSystemId, uint8_t senderComponentId, uint16_t seqNumber);
-    void _writeCommand(uint8_t senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request *request, uint16_t seqNumber);
+    void _sendResponse(quint32 targetSystemId, uint8_t targetComponentId, MavlinkFTP::Request* request,
+                       uint16_t seqNumber);
+    void _sendLastReply();
+    /// Handles List command requests for the root path and the @MAV_LOG virtual log directory tree.
+    void _listCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                      uint16_t seqNumber, bool withTime);
+    void _openCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                      uint16_t seqNumber);
+    void _createFileCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                            uint16_t seqNumber);
+    void _openFileWOCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                            uint16_t seqNumber);
+    void _readCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                      uint16_t seqNumber);
+    void _burstReadCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                           uint16_t seqNumber);
+    void _removeFileCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                            uint16_t seqNumber);
+    void _terminateCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                           uint16_t seqNumber);
+    void _resetCommand(quint32 senderSystemId, uint8_t senderComponentId, uint16_t seqNumber);
+    void _writeCommand(quint32 senderSystemId, uint8_t senderComponentId, MavlinkFTP::Request* request,
+                       uint16_t seqNumber);
     void _finalizeActiveUpload();
     /// Generates the next sequence number given an incoming sequence number. Handles generating
     /// bad sequence numbers when errModeBadSequence is set.
@@ -131,20 +194,39 @@ private:
     static QString _createTestTempFile(int size);
     QString _generateParamPck(bool withDefaults);
     QString _logFileTempPath(const QString &name);
+    /// Entries for a directory under @MAV_LOG (empty subdir = @MAV_LOG itself), nullopt if it doesn't exist.
+    std::optional<QStringList> _logDirectoryEntries(const QString& subdir, bool withTime) const;
     static QByteArray _generateLogFileContents(const QString &name, int size);
 
     /// if request is a string, this ensures it's null-terminated
     static void ensureNullTemination(MavlinkFTP::Request *request);
 
-    const uint8_t _systemIdServer;              ///< System ID for server
+    const quint32 _systemIdServer;              ///< System ID for server
     const uint8_t _componentIdServer;           ///< Component ID for server
     MockLink *_mockLink;                        ///< MockLink to communicate through
 
     bool _lastReplyValid = false;
     bool _randomDropsEnabled = false;
+    int _responseDelayMs = 0;
     int _burstReadDelayMs = 0;                  ///< Per-burst delay to simulate a slow link
     ErrorMode_t _errMode = errModeNone;         ///< Currently set error mode, as specified by setErrorMode
     bool _listDirectoryWithTimeSupported = true; ///< Whether the server implements kCmdListDirectoryWithTime
+    MavlinkFTP::ErrorCode_t _listDirectoryWithTimeNakError = MavlinkFTP::kErrUnknownCommand;
+    bool _logDirEntriesWithTime = false;  ///< @MAV_LOG directory entries carry "\t0\t<mtime>" when listed with time
+    bool _logDirDotEntries = false;       ///< @MAV_LOG listings include "D." and "D.." entries
+    bool _paramPckEnabled = true;               ///< Serve @PARAM/param.pck; false NAKs errno ENOENT
+    bool _singleSessionEnforced = false;
+    bool _ignoreResetSessions = false;
+    int _expireSessionAfterBursts = 0;
+    int _burstsServed = 0;
+    uint32_t _dropBurstPacketOffset = 0;
+    bool _dropBurstPacketPending = false;
+    uint32_t _reorderBurstPacketOffset = 0;
+    bool _reorderBurstPacketPending = false;
+    int _openFileROCount = 0;
+    int _readFileCount = 0;
+    int _lastBurstReadRequestSize = -1;
+    int _lastReadFileRequestSize = -1;
     mavlink_message_t _lastReply{};
     QFile _currentFile;
     QString _paramPckTempFile;

@@ -84,7 +84,7 @@
         {
             "name": "offlineEditingDescentSpeed",
             "shortDesc": "Offline editing descent speed",
-            "longDesc": "This value defines the cruising speed for multi-rotor vehicles for use in calculating mission duration.",
+            "longDesc": "This value defines the descent speed for multi-rotor vehicles for use in calculating mission duration.",
             "type": "double",
             "default": 1.0,
             "min": 0.1,
@@ -107,8 +107,8 @@
         },
         {
             "name": "defaultMissionItemAltitude",
-            "shortDesc": "Default altitude automatically assigned to new waypoints during mission planning.",
-            "longDesc": "This value specifies the default altitude for new items added to a mission.",
+            "shortDesc": "Default altitude automatically assigned to new mission items, survey patterns, rally points and the fence breach return point.",
+            "longDesc": "This value specifies the default altitude for new waypoints, survey, corridor scan and structure scan patterns, rally points and the GeoFence breach return point.",
             "type": "double",
             "default": 50.0,
             "min": 0.0,
@@ -121,17 +121,17 @@
         },
         {
             "name": "audioMuted",
-            "shortDesc": "Mute audio output",
-            "longDesc": "Mutes all audio output without changing the volume level.",
+            "shortDesc": "Mute voice notifications",
+            "longDesc": "Mutes voice notifications without changing the volume level.",
             "type": "bool",
             "default": false,
-            "label": "Mute Audio Output",
-            "keywords": "audio,mute,sound"
+            "label": "Mute Voice Notifications",
+            "keywords": "audio,mute,sound,voice,notifications"
         },
         {
             "name": "audioVolume",
-            "shortDesc": "Controls the volume level for audio alerts and notifications.",
-            "longDesc": "Sets the audio output volume percentage.",
+            "shortDesc": "Controls the volume level for voice notifications.",
+            "longDesc": "Sets the voice notification volume percentage.",
             "type": "double",
             "default": 100.0,
             "units": "%",
@@ -139,8 +139,8 @@
             "decimalPlaces": 1,
             "userMin": 0.0,
             "userMax": 100.0,
-            "label": "Audio Output Volume",
-            "keywords": "audio,volume,sound"
+            "label": "Voice Notification Volume",
+            "keywords": "audio,volume,sound,voice,notifications"
         },
         {
             "name": "virtualJoystick",
@@ -373,6 +373,13 @@
             "type": "string",
             "default": "",
             "label": "Comma separated list of first run prompt ids which have already been shown."
+        },
+        {
+            "name": "lastNotifiedStableVersion",
+            "shortDesc": "Newest stable version the user has already been notified about.",
+            "type": "string",
+            "default": "",
+            "label": "Newest stable version the user has already been notified about."
         },
         {
             "name": "favoriteParameters",

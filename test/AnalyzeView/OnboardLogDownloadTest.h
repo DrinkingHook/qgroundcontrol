@@ -17,6 +17,10 @@ private slots:
     void _refreshDuringDownloadTest();
     void _vehicleDisconnectDuringDownloadTest();
     void _eraseAllTest();
+    void _armedBlocksActionsTest();
+    void _armDuringDownloadCancelsTest();
+    void _armDuringListCancelsTest();
+    void _armedEraseCompletionSkipsRefreshTest();
 };
 
 /// Tests the MAVLink FTP transport of OnboardLogController against a MockLink which
@@ -27,7 +31,10 @@ class OnboardLogFtpDownloadTest : public VehicleTestManualConnect
 
 private slots:
     void _ftpListAndDownloadTest();
+    void _ftpListSubdirTest_data();
+    void _ftpListSubdirTest();
     void _ftpListNoTimeFallbackTest();
+    void _messagesZeroByteLogTest();
     void _ftpCancelListNoFallbackTest();
     void _ftpListFallbackTest();
     void _ftpMultiDownloadAndDedupTest();

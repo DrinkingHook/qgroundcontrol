@@ -9,11 +9,18 @@ Usage: mavlink_enums.py <mavlink_include_dir> <enums_h_output> [<qml_h_output> <
 
 If the QML paths are omitted they are derived from <enums_h_output>'s directory.
 """
+
 import re
 import sys
 from pathlib import Path
+from textwrap import indent
 
-ENUM_DECL_RE = re.compile(r'^\s*typedef\s+enum\s+([A-Z_][A-Z0-9_]*)\b', re.MULTILINE)
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+import _bootstrap as _bootstrap
+from common.io import write_text_if_changed
+
+ENUM_DECL_RE = re.compile(r"^\s*typedef\s+enum\s+([A-Z_][A-Z0-9_]*)\b", re.MULTILINE)
 
 
 def extract_enum_block(dialect_header_path):
@@ -26,14 +33,14 @@ def extract_enum_block(dialect_header_path):
     in_enums = False
     out = []
     for line in lines:
-        if '// ENUM DEFINITIONS' in line:
+        if "// ENUM DEFINITIONS" in line:
             in_enums = True
             continue
-        if '// MESSAGE DEFINITIONS' in line:
+        if "// MESSAGE DEFINITIONS" in line:
             break
         if in_enums:
             out.append(line)
-    return ''.join(out)
+    return "".join(out)
 
 
 def find_dialects(mavlink_dir):
@@ -47,18 +54,8 @@ def find_dialects(mavlink_dir):
     return dialects
 
 
-def write_if_changed(path, content):
-    """Return True if file was written (avoids spurious rebuilds)."""
-    path = Path(path)
-    if path.is_file() and path.read_text() == content:
-        return False
-    path.resolve().parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(content)
-    return True
-
-
-def strip_duplicate_blocks(enums_text, seen_names, dialect):
-    """Drop duplicate `typedef enum X { ... } X;` blocks; warn on each skip."""
+def strip_duplicate_blocks(enums_text, enum_bodies, dialect):
+    """Drop duplicate `typedef enum X { ... } X;` blocks (warn on each); record kept bodies in enum_bodies."""
     out = []
     i = 0
     while True:
@@ -66,30 +63,32 @@ def strip_duplicate_blocks(enums_text, seen_names, dialect):
         if not m:
             out.append(enums_text[i:])
             break
-        out.append(enums_text[i:m.start()])
+        out.append(enums_text[i : m.start()])
 
         name = m.group(1)
-        closer = re.compile(r'\}\s*' + re.escape(name) + r'\s*;', re.MULTILINE)
+        closer = re.compile(r"\}\s*" + re.escape(name) + r"\s*;", re.MULTILINE)
         c = closer.search(enums_text, m.start())
         if not c:
-            out.append(enums_text[m.start():])
-            break
+            sys.exit(
+                f"mavlink_enums.py: enum '{name}' in dialect '{dialect}' has no closing '}} {name};'"
+            )
         block_end = c.end()
 
-        if name in seen_names:
+        if name in enum_bodies:
             sys.stderr.write(
                 f"mavlink_enums.py: duplicate enum '{name}' in dialect '{dialect}' — "
                 "keeping first occurrence\n"
             )
         else:
-            seen_names.add(name)
-            out.append(enums_text[m.start():block_end])
+            enum_bodies[name] = enums_text[m.end() : c.start() + 1].lstrip()
+            out.append(enums_text[m.start() : block_end])
         i = block_end
-    return ''.join(out)
+    return "".join(out)
 
 
 def build_enums_header(dialects):
-    parts = ["""\
+    parts = [
+        """\
 #pragma once
 
 /// @file MAVLinkEnums.h
@@ -101,13 +100,14 @@ def build_enums_header(dialects):
 #ifdef __cplusplus
 extern "C" {
 #endif
-"""]
-    seen = set()
+"""
+    ]
+    enum_bodies = {}
     for name, path in dialects:
         enums = extract_enum_block(path)
         if not enums.strip():
             continue
-        filtered = strip_duplicate_blocks(enums, seen, name)
+        filtered = strip_duplicate_blocks(enums, enum_bodies, name)
         if filtered.strip():
             parts.append(f"\n// ---- enums from {name}/{name}.h ----\n")
             parts.append(filtered)
@@ -116,20 +116,29 @@ extern "C" {
 }
 #endif
 """)
-    # Preserve deterministic order: names in first-seen dialect order.
-    enum_names = []
-    seen_for_names = set()
-    for line in ''.join(parts).splitlines():
-        m = ENUM_DECL_RE.match(line)
-        if m and m.group(1) not in seen_for_names:
-            seen_for_names.add(m.group(1))
-            enum_names.append(m.group(1))
-    return ''.join(parts), enum_names
+    return "".join(parts), enum_bodies
 
 
-def build_qml_header(enum_names):
-    using_lines = '\n'.join(f'    using ::{n};' for n in enum_names)
-    q_enum_lines = '\n'.join(f'    Q_ENUM_NS({n})' for n in enum_names)
+def qml_enum_base(body):
+    # mavgen emits literal values. MSVC otherwise truncates enums wider than 32 bits.
+    body = re.sub(r"/\*.*?\*/|//[^\n]*", "", body, flags=re.DOTALL)
+    values = [
+        int(value, 0)
+        for value in re.findall(r"=\s*(-?(?:0[xX][0-9a-fA-F]+|[0-9]+))\s*(?:,|}|$)", body)
+    ]
+    signed = any(value < 0 for value in values)
+    limit = 1 << (31 if signed else 32)
+    if all(-(1 << 31) <= value < limit for value in values):
+        return ""
+    return " : qint64" if signed else " : quint64"
+
+
+def build_qml_header(enum_bodies):
+    # moc ignores `using ::NAME;`, so the enums must be declared inside the namespace.
+    enum_lines = "\n\n".join(
+        indent(f"enum {name}{qml_enum_base(body)}\n{body};\nQ_ENUM_NS({name})", "    ")
+        for name, body in enum_bodies.items()
+    )
     return f"""\
 #pragma once
 
@@ -138,6 +147,7 @@ def build_qml_header(enum_names):
 ///
 /// AUTO-GENERATED. Do not edit manually.
 
+#include <QtCore/QtTypes>
 #include <QtQmlIntegration/QtQmlIntegration>
 
 #include "MAVLinkEnums.h"
@@ -146,9 +156,7 @@ namespace MAVLinkEnums {{
     Q_NAMESPACE
     QML_NAMED_ELEMENT(MAVLinkEnums)
 
-{using_lines}
-
-{q_enum_lines}
+{enum_lines}
 }}
 """
 
@@ -182,7 +190,7 @@ def main():
         print(f"Error: no dialect headers found in {mavlink_dir}", file=sys.stderr)
         sys.exit(1)
 
-    enums_h, enum_names = build_enums_header(dialects)
+    enums_h, enum_bodies = build_enums_header(dialects)
     if len(sys.argv) == 5:
         qml_h_path = Path(sys.argv[3])
         qml_cc_path = Path(sys.argv[4])
@@ -192,18 +200,20 @@ def main():
         qml_cc_path = out_dir / "MAVLinkEnumsQml.cc"
 
     written: list[Path] = []
-    if write_if_changed(enums_h_path, enums_h):
+    if write_text_if_changed(enums_h_path, enums_h):
         written.append(enums_h_path)
-    if write_if_changed(qml_h_path, build_qml_header(enum_names)):
+    if write_text_if_changed(qml_h_path, build_qml_header(enum_bodies)):
         written.append(qml_h_path)
-    if write_if_changed(qml_cc_path, build_qml_anchor_cc()):
+    if write_text_if_changed(qml_cc_path, build_qml_anchor_cc()):
         written.append(qml_cc_path)
 
     if written:
-        print(f"Generated {len(enum_names)} enums from {len(dialects)} dialects -> {', '.join(p.name for p in written)}")
+        print(
+            f"Generated {len(enum_bodies)} enums from {len(dialects)} dialects -> {', '.join(p.name for p in written)}"
+        )
     else:
         print("MAVLinkEnums.h / MAVLinkEnumsQml.{h,cc} up to date")
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     main()

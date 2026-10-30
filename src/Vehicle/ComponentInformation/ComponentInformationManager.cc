@@ -166,7 +166,7 @@ void ComponentInformationManager::_updateProgress()
 
 float ComponentInformationManager::progress() const
 {
-    if (!isRunning()) {
+    if (!inProgress()) {
         return 1.0f;
     }
     return static_cast<float>(_currentStateIndex) / static_cast<float>(_stateCount);
@@ -179,11 +179,10 @@ void ComponentInformationManager::requestAllComponentInformation(RequestAllCompl
     _requestAllCompleteFn       = requestAllCompletFn;
     _requestAllCompleteFnData   = requestAllCompleteFnData;
 
-    // Guard against double-start: when InitialConnectStateMachine's CompInfo
-    // state times out, the retry callback re-invokes this method while the CIM
-    // state machine is still running. Only start if not already in progress;
-    // the updated callback pointers above are sufficient for the retry path.
-    if (!isRunning()) {
+    // Guard against double-start: a request while already running just updates the
+    // callback pointers; the running machine still emits requestAllComplete at the end.
+    if (!inProgress()) {
+        _currentStateIndex = 0;
         start();
     }
     emit progressUpdate(progress());
@@ -242,6 +241,7 @@ void ComponentInformationManager::_signalComplete()
         _requestAllCompleteFn      = nullptr;
         _requestAllCompleteFnData  = nullptr;
     }
+    emit requestAllComplete();
 }
 
 bool ComponentInformationManager::_isCompTypeSupported(COMP_METADATA_TYPE type) const

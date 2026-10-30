@@ -1,25 +1,26 @@
 #include "QGroundControlQmlGlobal.h"
 
-#include "QGCCorePlugin.h"
-#include "LinkManager.h"
-#include "MAVLinkProtocol.h"
-#include "FirmwarePluginManager.h"
-#include "AppSettings.h"
-#include "FlightMapSettings.h"
-#include "SettingsManager.h"
-#include "PositionManager.h"
-#include "QGCMapEngineManager.h"
 #include "ADSBVehicleManager.h"
+#include "AppSettings.h"
 #include "AudioOutput.h"
-#include "NTRIPManager.h"
+#include "FirmwarePluginManager.h"
+#include "FlightMapSettings.h"
+#include "GPSManager.h"
+#include "LinkManager.h"
+#include "LoggingCategoryModel.h"
+#include "MAVLinkProtocol.h"
 #include "MAVLinkSigningKeys.h"
 #include "MissionCommandTree.h"
-#include "VideoManager.h"
 #include "MultiVehicleManager.h"
-#include "LoggingCategoryModel.h"
+#include "PositionManager.h"
+#include "QGCCorePlugin.h"
+#include "QGCFormat.h"
+#include "QGCMapEngineManager.h"
+#include "QGCVersionCheck.h"
+#include "SettingsManager.h"
+#include "VideoManager.h"
 #ifndef QGC_NO_SERIAL_LINK
-#include "GPSManager.h"
-#include "GPSRtk.h"
+#include "SerialPortManager.h"
 #endif
 #ifdef QT_DEBUG
 #include "MockLink.h"
@@ -43,8 +44,6 @@ QGroundControlQmlGlobal::QGroundControlQmlGlobal(QObject *parent)
     : QObject(parent)
     , _mapEngineManager(QGCMapEngineManager::instance())
     , _adsbVehicleManager(ADSBVehicleManager::instance())
-    , _ntripManager(NTRIPManager::instance())
-    , _qgcPositionManager(QGCPositionManager::instance())
     , _missionCommandTree(MissionCommandTree::instance())
     , _mavlinkSigningKeys(MAVLinkSigningKeys::instance())
     , _videoManager(VideoManager::instance())
@@ -53,9 +52,6 @@ QGroundControlQmlGlobal::QGroundControlQmlGlobal(QObject *parent)
     , _settingsManager(SettingsManager::instance())
     , _corePlugin(QGCCorePlugin::instance())
     , _globalPalette(new QGCPalette(this))
-#ifndef QGC_NO_SERIAL_LINK
-    , _gpsRtkFactGroup(GPSManager::instance()->gpsRtk()->gpsRtkFactGroup())
-#endif
 {
     // We clear the parent on this object since we run into shutdown problems caused by hybrid qml app. Instead we let it leak on shutdown.
     // setParent(nullptr);
@@ -86,10 +82,22 @@ QGroundControlQmlGlobal::QGroundControlQmlGlobal(QObject *parent)
             _flightMapPositionSettledTimer.start();
         }
     });
+    (void) connect(QGCVersionCheck::instance(), &QGCVersionCheck::newStableVersionChanged, this,
+                   &QGroundControlQmlGlobal::newStableVersionChanged);
 }
 
 QGroundControlQmlGlobal::~QGroundControlQmlGlobal()
 {
+}
+
+GPSManager* QGroundControlQmlGlobal::gpsManager() const
+{
+    return GPSManager::instance();
+}
+
+PositionManager* QGroundControlQmlGlobal::positionManager() const
+{
+    return GPSManager::instance()->positionManager();
 }
 
 void QGroundControlQmlGlobal::saveGlobalSetting (const QString& key, const QString& value)
@@ -121,97 +129,21 @@ bool QGroundControlQmlGlobal::loadBoolGlobalSetting (const QString& key, bool de
 }
 
 #ifdef QT_DEBUG
-static MockConfiguration::Options _mockLinkOptions(bool sendStatusText, bool enableCamera, bool enableGimbal, bool enableProximity, bool apmStartFreshParams = false)
-{
-    MockConfiguration::Options options = MockConfiguration::OptionNone;
-    options.setFlag(MockConfiguration::OptionSendStatusText, sendStatusText);
-    options.setFlag(MockConfiguration::OptionEnableCamera, enableCamera);
-    options.setFlag(MockConfiguration::OptionEnableGimbal, enableGimbal);
-    options.setFlag(MockConfiguration::OptionEnableProximity, enableProximity);
-    options.setFlag(MockConfiguration::OptionAPMStartFreshParams, apmStartFreshParams);
-    return options;
-}
+QGC_LOGGING_CATEGORY(QGroundControlQmlGlobalLog, "QMLControls.QGroundControlQmlGlobal")
 #endif
 
-void QGroundControlQmlGlobal::startPX4MockLink(bool sendStatusText, bool enableCamera, bool enableGimbal, bool enableProximity, int videoStreamType)
+void QGroundControlQmlGlobal::startMockLink(const QVariantMap& properties)
 {
 #ifdef QT_DEBUG
-    MockLink::startPX4MockLink(_mockLinkOptions(sendStatusText, enableCamera, enableGimbal, enableProximity), MockConfiguration::FailNone, MockConfiguration::videoStreamTypeFromInt(videoStreamType));
+    MockConfiguration* const mockConfig = new MockConfiguration(QStringLiteral("MockLink"));
+    for (auto it = properties.cbegin(); it != properties.cend(); ++it) {
+        if (!mockConfig->setProperty(it.key().toUtf8().constData(), it.value())) {
+            qCWarning(QGroundControlQmlGlobalLog) << "Invalid MockConfiguration property:" << it.key() << it.value();
+        }
+    }
+    (void) MockLink::startMockLink(mockConfig);
 #else
-    Q_UNUSED(sendStatusText);
-    Q_UNUSED(enableCamera);
-    Q_UNUSED(enableGimbal);
-    Q_UNUSED(enableProximity);
-    Q_UNUSED(videoStreamType);
-#endif
-}
-
-void QGroundControlQmlGlobal::startGenericMockLink(bool sendStatusText, bool enableCamera, bool enableGimbal, bool enableProximity, int videoStreamType)
-{
-#ifdef QT_DEBUG
-    MockLink::startGenericMockLink(_mockLinkOptions(sendStatusText, enableCamera, enableGimbal, enableProximity), MockConfiguration::FailNone, MockConfiguration::videoStreamTypeFromInt(videoStreamType));
-#else
-    Q_UNUSED(sendStatusText);
-    Q_UNUSED(enableCamera);
-    Q_UNUSED(enableGimbal);
-    Q_UNUSED(enableProximity);
-    Q_UNUSED(videoStreamType);
-#endif
-}
-
-void QGroundControlQmlGlobal::startAPMArduCopterMockLink(bool sendStatusText, bool enableCamera, bool enableGimbal, bool enableProximity, bool apmStartFreshParams, int videoStreamType)
-{
-#ifdef QT_DEBUG
-    MockLink::startAPMArduCopterMockLink(_mockLinkOptions(sendStatusText, enableCamera, enableGimbal, enableProximity, apmStartFreshParams), MockConfiguration::FailNone, MockConfiguration::videoStreamTypeFromInt(videoStreamType));
-#else
-    Q_UNUSED(sendStatusText);
-    Q_UNUSED(enableCamera);
-    Q_UNUSED(enableGimbal);
-    Q_UNUSED(enableProximity);
-    Q_UNUSED(apmStartFreshParams);
-    Q_UNUSED(videoStreamType);
-#endif
-}
-
-void QGroundControlQmlGlobal::startAPMArduPlaneMockLink(bool sendStatusText, bool enableCamera, bool enableGimbal, bool enableProximity, bool apmStartFreshParams, int videoStreamType)
-{
-#ifdef QT_DEBUG
-    MockLink::startAPMArduPlaneMockLink(_mockLinkOptions(sendStatusText, enableCamera, enableGimbal, enableProximity, apmStartFreshParams), MockConfiguration::FailNone, MockConfiguration::videoStreamTypeFromInt(videoStreamType));
-#else
-    Q_UNUSED(sendStatusText);
-    Q_UNUSED(enableCamera);
-    Q_UNUSED(enableGimbal);
-    Q_UNUSED(enableProximity);
-    Q_UNUSED(apmStartFreshParams);
-    Q_UNUSED(videoStreamType);
-#endif
-}
-
-void QGroundControlQmlGlobal::startAPMArduSubMockLink(bool sendStatusText, bool enableCamera, bool enableGimbal, bool enableProximity, bool apmStartFreshParams, int videoStreamType)
-{
-#ifdef QT_DEBUG
-    MockLink::startAPMArduSubMockLink(_mockLinkOptions(sendStatusText, enableCamera, enableGimbal, enableProximity, apmStartFreshParams), MockConfiguration::FailNone, MockConfiguration::videoStreamTypeFromInt(videoStreamType));
-#else
-    Q_UNUSED(sendStatusText);
-    Q_UNUSED(enableCamera);
-    Q_UNUSED(enableGimbal);
-    Q_UNUSED(enableProximity);
-    Q_UNUSED(apmStartFreshParams);
-    Q_UNUSED(videoStreamType);
-#endif
-}
-
-void QGroundControlQmlGlobal::startAPMArduRoverMockLink(bool sendStatusText, bool enableCamera, bool enableGimbal, bool enableProximity, bool apmStartFreshParams, int videoStreamType)
-{
-#ifdef QT_DEBUG
-    MockLink::startAPMArduRoverMockLink(_mockLinkOptions(sendStatusText, enableCamera, enableGimbal, enableProximity, apmStartFreshParams), MockConfiguration::FailNone, MockConfiguration::videoStreamTypeFromInt(videoStreamType));
-#else
-    Q_UNUSED(sendStatusText);
-    Q_UNUSED(enableCamera);
-    Q_UNUSED(enableGimbal);
-    Q_UNUSED(enableProximity);
-    Q_UNUSED(apmStartFreshParams);
-    Q_UNUSED(videoStreamType);
+    Q_UNUSED(properties);
 #endif
 }
 
@@ -249,6 +181,11 @@ bool QGroundControlQmlGlobal::px4ProFirmwareSupported()
 bool QGroundControlQmlGlobal::apmFirmwareSupported()
 {
     return FirmwarePluginManager::instance()->firmwareClassSupported(QGCMAVLink::FirmwareClassArduPilot);
+}
+
+QString QGroundControlQmlGlobal::bigSizeToString(quint64 size)
+{
+    return QGC::bigSizeToString(size);
 }
 
 bool QGroundControlQmlGlobal::linesIntersect(QPointF line1A, QPointF line1B, QPointF line2A, QPointF line2B)
@@ -297,6 +234,11 @@ QString QGroundControlQmlGlobal::qgcAppDate()
     return QGC_APP_DATE;
 }
 
+QString QGroundControlQmlGlobal::newStableVersion()
+{
+    return QGCVersionCheck::instance()->newStableVersion();
+}
+
 QString QGroundControlQmlGlobal::altitudeFrameExtraUnits(AltitudeFrame altFrame)
 {
     switch (altFrame) {
@@ -328,7 +270,7 @@ QString QGroundControlQmlGlobal::altitudeFrameShortDescription(AltitudeFrame alt
     case AltitudeFrameAbsolute:
         return tr("Absolute (%1)").arg(altitudeFrameExtraUnits(altFrame));
     case AltitudeFrameCalcAboveTerrain:
-        return tr("Above Terrain Calced (%1)").arg(altitudeFrameExtraUnits(altFrame));
+        return tr("Above Terrain Calculated (%1)").arg(altitudeFrameExtraUnits(altFrame));
     case AltitudeFrameTerrain:
         return tr("Above Terrain (%1)").arg(altitudeFrameExtraUnits(altFrame));
     case AltitudeFrameMixed:
@@ -383,4 +325,15 @@ QString QGroundControlQmlGlobal::telemetryFileExtension() const
 QString QGroundControlQmlGlobal::appName()
 {
     return QCoreApplication::applicationName();
+}
+
+QObject* QGroundControlQmlGlobal::serialPortManager() const
+{
+#ifndef QGC_NO_SERIAL_LINK
+    auto* manager = SerialPortManager::instance();
+    (void) manager->availablePorts();
+    return manager;
+#else
+    return nullptr;
+#endif
 }

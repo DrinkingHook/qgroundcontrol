@@ -1,6 +1,47 @@
 name: Code Analysis
 
 on:
+  # One path list: analysis_matrix.FULL_SCAN_INPUTS plus src/ files that can affect compilation.
+  pull_request:
+    paths: &analysis-paths
+      - 'src/**'
+      - '!src/**/*.qml'
+      - '!src/**/*.js'
+      - '!src/**/*.json'
+      - '!src/**/*.md'
+      - '!src/**/*.png'
+      - '!src/**/*.svg'
+      - '!src/**/*.mesh'
+      - '!src/**/*.params'
+      - '!src/**/*.xml'
+      - '!src/**/*.xsd'
+      - '!src/**/*.frag'
+      - '!src/**/*.vert'
+      - 'cmake/**'
+      - 'CMakeLists.txt'
+      - 'CMakePresets.json'
+      - '.clang-tidy'
+      - '.github/build-config.json'
+      - 'tools/ci/planning/analysis_matrix.py'
+      - '.github/workflows/analysis.yml'
+      - 'tools/analyze.py'
+      - 'tools/analyzers/__init__.py'
+      - 'tools/analyzers/base.py'
+      - 'tools/analyzers/clang_tidy.py'
+      - 'tools/analyzers/clazy.py'
+      - 'tools/analyzers/compiler.py'
+      - 'tools/analyzers/dependencies.py'
+      - 'tools/analyzers/result_cache.py'
+      - 'tools/setup/build_clazy.py'
+      - 'tools/ci/runner/analysis_tools.py'
+      - 'tools/common/io.py'
+      - 'tools/common/xml.py'
+      - 'tools/generators/mavlink_enums.py'
+      - 'tools/generators/mavlink_instance_fields.py'
+  # Master pushes seed the result cache that pull requests restore.
+  push:
+    branches: [master]
+    paths: *analysis-paths
   workflow_dispatch:
     inputs:
       tool:
@@ -10,193 +51,235 @@ on:
         type: choice
         options:
           - clazy
+          - clang-tidy
           - iwyu
-          - asan
-          - ubsan
+          - qmllint
           - tsan
       path:
-        description: 'Path to analyze (clazy/iwyu only, e.g., src/Vehicle/)'
+        description: 'Path to analyze when analyze_all is off (not tsan; e.g., src/Vehicle/)'
         required: false
         default: ''
         type: string
       analyze_all:
-        description: 'Analyze all source files (clazy/iwyu only)'
+        description: 'Analyze all source files (not tsan)'
         required: false
         default: true
         type: boolean
+      profile_checks:
+        description: 'Record clang-tidy per-check profiles (slower; select a narrow path)'
+        required: false
+        default: false
+        type: boolean
 
 concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.tool }}
-  cancel-in-progress: true
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ (inputs.tool || 'compiler') }}
+  # Master runs save the shared result cache, so let them finish instead of cancelling each other.
+  cancel-in-progress: ${{ github.event_name != 'push' }}
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  analyze:
-    name: ${{ inputs.tool }} Analysis
+  # Each analysis job repeats the full setup, so PRs only get the shards their estimated units need.
+  plan:
+    name: Plan Analysis
     runs-on: ubuntu-latest
-    timeout-minutes: ${{ inputs.tool == 'clazy' && 60 || 120 }}
-
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.plan.outputs.include }}
+      llvm_version: ${{ steps.plan.outputs.llvm_version }}
+      clazy_sha256: ${{ steps.plan.outputs.clazy_sha256 }}
     steps:
       - name: Harden Runner
         uses: step-security/harden-runner@v2
         with:
           egress-policy: audit
 
+      # A pull request's merge commit and its two parents hold the PR diff.
       - name: Checkout
         uses: actions/checkout@v7
         with:
-          fetch-depth: 1
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 1 }}
+          sparse-checkout: |
+            /src/
+            .github/build-config.json
+            tools/ci/planning/analysis_matrix.py
+            tools/_bootstrap.py
+            tools/common
+            tools/qgc_tools
+          sparse-checkout-cone-mode: false
           persist-credentials: false
 
-      - name: Build Setup (clazy/iwyu)
-        if: contains(fromJSON('["clazy", "iwyu"]'), inputs.tool)
+      # Validates the dispatch path and builds each job's tools/analyze.py arguments.
+      - name: Plan analysis jobs
+        id: plan
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          DISPATCH_TOOL: ${{ inputs.tool }}
+          DISPATCH_PATH: ${{ inputs.path }}
+          DISPATCH_ANALYZE_ALL: ${{ inputs.analyze_all }}
+          DISPATCH_PROFILE_CHECKS: ${{ inputs.profile_checks }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: python3 tools/ci/planning/analysis_matrix.py
+
+  analyze:
+    name: ${{ join(matrix.tools, ' + ') }} Analysis${{ matrix.shard_count > 1 && format(' ({0}/{1})', matrix.shard, matrix.shard_count) || '' }}
+    needs: plan
+    if: needs.plan.outputs.include != '[]'
+    runs-on: >-
+      ${{
+        github.repository_owner == 'mavlink' &&
+        format('runs-on={0}-analyze-{1}-{2}/runner=linux-x64-analyzer',
+          github.run_id, github.run_attempt, strategy.job-index) ||
+        'ubuntu-24.04'
+      }}
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.plan.outputs.include) }}
+
+    steps:
+      # The Harden-Runner community tier audits GitHub-hosted runners only, not RunsOn.
+      - name: Harden Runner
+        if: runner.environment == 'github-hosted'
+        uses: step-security/harden-runner@v2
+        with:
+          egress-policy: audit
+
+      - name: Enable RunsOn magic cache
+        uses: runs-on/action@v2
+        with:
+          show_costs: summary
+
+      # Pull requests need only the merge commit and its parents; a dispatched "changed" scan
+      # diffs against the default branch.
+      - name: Checkout
+        uses: actions/checkout@v7
+        with:
+          fetch-depth: ${{ github.event_name == 'pull_request' && 2 || 0 }}
+          persist-credentials: false
+
+      - name: Build Setup
         uses: ./.github/actions/build-setup
         with:
           qt-host: linux
           qt-arch: linux_gcc_64
           build-type: Debug
-          cache-variant: ${{ inputs.tool }}
-          save-cache: true
+          cache-variant: ${{ matrix.tool }}
+          save-cache: ${{ matrix.shard == 1 }}
 
-      - name: Prepare apt repositories (clazy)
-        if: inputs.tool == 'clazy'
-        uses: nick-fields/retry@v4
+      # The planner adds clang and clang-tools (clang-scan-deps) for the analysis LLVM, plus IWYU.
+      # Clazy's LLVM development packages install only to rebuild it.
+      - name: Install dependencies
+        uses: ./.github/actions/install-dependencies
         with:
-          timeout_minutes: 5
-          max_attempts: 3
-          command: |
-            if ! grep -rEq --include='*.list' --include='*.sources' '^(deb|Components:).*universe' /etc/apt/sources.list /etc/apt/sources.list.d/ 2>/dev/null; then
-              sudo apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 install -y -qq software-properties-common
-              sudo add-apt-repository -y universe
-            fi
-            sudo apt-get -o DPkg::Lock::Timeout=300 -o Acquire::Retries=3 update -y -qq
+          extra-packages: ${{ matrix.extra_packages }}
 
-      - name: Install clazy packages
-        if: inputs.tool == 'clazy'
+      # Ubuntu's Clazy links LLVM 15; build it against the configured compiler instead.
+      - name: Cache matching Clazy
+        id: clazy-cache
+        if: contains(matrix.tools, 'clazy')
+        uses: actions/cache@v6
+        with:
+          path: .cache/clazy
+          key: clazy-ubuntu-24.04-${{ runner.arch }}-${{ needs.plan.outputs.llvm_version }}-${{ needs.plan.outputs.clazy_sha256 }}-${{ hashFiles('tools/setup/build_clazy.py') }}
+
+      - name: Build matching Clazy
+        if: contains(matrix.tools, 'clazy') && steps.clazy-cache.outputs.cache-hit != 'true'
+        env:
+          LLVM_VERSION: ${{ needs.plan.outputs.llvm_version }}
         run: |
-          sudo apt-get -o Acquire::Retries=3 install -y --no-install-recommends clazy ninja-build
+          python3 tools/ci/runner/apt_install_retry.py --install-timeout 600 --label "Clazy build dependencies" \
+            "llvm-$LLVM_VERSION-dev" "libclang-$LLVM_VERSION-dev" "libclang-cpp$LLVM_VERSION-dev"
+          python3 tools/setup/build_clazy.py --prefix .cache/clazy --work-dir "$RUNNER_TEMP/clazy"
 
-      - name: Install Dependencies (iwyu)
-        if: inputs.tool == 'iwyu'
-        uses: ./.github/actions/install-dependencies
-        with:
-          extra-packages: iwyu clang ninja-build
+      # clang-tidy comes from the PyPI wheel hash-pinned in build-config.json, ahead of LLVM's own on
+      # PATH; Clazy and clang-scan-deps stay on the compiler's LLVM.
+      - name: Select analysis executables
+        if: matrix.family != 'tsan'
+        env:
+          ANALYSIS_TOOLS: ${{ join(matrix.tools, ' ') }}
+        run: python3 tools/ci/runner/analysis_tools.py
 
-      - name: Build Setup (sanitizers)
-        if: contains(fromJSON('["asan", "ubsan", "tsan"]'), inputs.tool)
-        uses: ./.github/actions/build-setup
-        with:
-          qt-host: linux
-          qt-arch: linux_gcc_64
-          build-type: Debug
-          cache-variant: ${{ inputs.tool }}
-          save-cache: true
-
-      - name: Install Dependencies (sanitizers)
-        if: contains(fromJSON('["asan", "ubsan", "tsan"]'), inputs.tool)
-        uses: ./.github/actions/install-dependencies
-
-      - name: Configure (clazy/iwyu)
-        if: contains(fromJSON('["clazy", "iwyu"]'), inputs.tool)
+      # analysis_matrix.py plans each family's arguments: compiler analysis uses the pinned LLVM
+      # without PCH or unity batches; ThreadSanitizer (manual only, as linux.yml runs ASan and
+      # UBSan) keeps the default compiler.
+      - name: Configure
         uses: ./.github/actions/cmake-configure
         with:
-          build-dir: ${{ runner.temp }}/build
-          build-type: Debug
           preset: Linux-debug
-          extra-args: >-
-            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-            ${{ inputs.tool == 'iwyu' && '-DCMAKE_C_COMPILER=clang -DCMAKE_CXX_COMPILER=clang++' || '' }}
+          extra-args: ${{ join(matrix.configure_args, ' ') }}
 
-      - name: Configure (sanitizers)
-        if: contains(fromJSON('["asan", "ubsan", "tsan"]'), inputs.tool)
-        uses: ./.github/actions/cmake-configure
-        with:
-          build-dir: ${{ runner.temp }}/build
-          build-type: Debug
-          preset: Linux-debug
-          testing: 'true'
-          extra-args: >-
-            -DQGC_ENABLE_COVERAGE=OFF
-            ${{ inputs.tool == 'asan' && '-DQGC_ENABLE_ASAN=ON' || '' }}
-            ${{ inputs.tool == 'asan' && '-DQGC_TEST_DETECT_LEAKS=ON' || '' }}
-            ${{ inputs.tool == 'ubsan' && '-DQGC_ENABLE_UBSAN=ON' || '' }}
-            ${{ inputs.tool == 'tsan' && '-DQGC_ENABLE_TSAN=ON' || '' }}
-
-      - name: Build (sanitizers only)
-        if: contains(fromJSON('["asan", "ubsan", "tsan"]'), inputs.tool)
+      - name: Generate protocol headers
+        if: matrix.family == 'compiler' || matrix.family == 'iwyu'
         uses: ./.github/actions/cmake-build
         with:
-          build-dir: ${{ runner.temp }}/build
-          build-type: Debug
+          target: qgc-analysis-headers
 
-      - name: Run Clazy
-        if: inputs.tool == 'clazy'
-        working-directory: ${{ github.workspace }}
+      # Analyzed sources include only protocol headers and configure outputs, never moc or uic
+      # results, so clang-tidy and Clazy skip Qt's autogen target.
+      - name: Generate Qt analysis prerequisites
+        if: matrix.family == 'iwyu'
+        uses: ./.github/actions/cmake-build
+        with:
+          target: autogen
+
+      - name: Build runtime analysis prerequisites
+        if: matrix.family == 'qml' || matrix.family == 'tsan'
+        uses: ./.github/actions/cmake-build
+
+      # Only master pushes save results, as one job; every other run restores the newest copy.
+      - name: Restore analysis results
+        if: matrix.family == 'compiler'
+        uses: actions/cache/restore@v6
+        with:
+          path: .cache/analysis-results
+          key: analysis-results-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}
+          restore-keys: analysis-results-v1-${{ runner.os }}-${{ runner.arch }}-
+
+      # analysis_matrix.py builds the arguments; a "changed" scan diffs a PR's merge checkout
+      # against its first parent. `shell: bash` adds pipefail, so analyze.py's status survives tee.
+      - name: Run analysis
+        id: analysis
+        if: matrix.family == 'compiler' || matrix.family == 'qml'
+        shell: bash
         env:
-          INPUT_PATH: ${{ inputs.path }}
-          ANALYZE_ALL: ${{ inputs.analyze_all }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          ANALYZE_ARGS: ${{ toJSON(matrix.analyze_args) }}
         run: |
-          ARGS=(--tool clazy --build-dir "${RUNNER_TEMP}/build")
+          arg_lines=$(jq -r '.[]' <<< "$ANALYZE_ARGS")
+          mapfile -t args <<< "$arg_lines"
+          python3 tools/analyze.py --build-dir "${RUNNER_TEMP}/build" --step-summary "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/build/analysis-output.txt"
 
-          if [[ "$ANALYZE_ALL" == "true" ]]; then
-            ARGS+=(--all)
-          elif [[ -n "$INPUT_PATH" ]]; then
-            if [[ "$INPUT_PATH" =~ \.\. ]] || [[ "$INPUT_PATH" = /* ]]; then
-              echo "::error::Invalid path: must be relative, no '..'"
-              exit 1
-            fi
-            ARGS+=("$INPUT_PATH")
-          else
-            ARGS+=(--all)
-          fi
+      # Stored results are complete analyses only, so findings do not prevent saving.
+      - name: Save analysis results
+        if: >-
+          !cancelled() && steps.analysis.outcome != 'skipped' && github.event_name == 'push'
+        uses: actions/cache/save@v6
+        with:
+          path: .cache/analysis-results
+          key: analysis-results-v1-${{ runner.os }}-${{ runner.arch }}-${{ github.run_id }}-${{ github.run_attempt }}
 
-          echo "Running: python3 ./tools/analyze.py ${ARGS[*]}"
-          python3 ./tools/analyze.py "${ARGS[@]}"
-
+      # IWYU is advisory: its uploaded report is the result, even when iwyu_tool exits non-zero
+      # because some units failed to compile.
       - name: Run IWYU
-        if: inputs.tool == 'iwyu'
-        working-directory: ${{ runner.temp }}/build
+        if: matrix.family == 'iwyu'
+        continue-on-error: true
+        shell: bash
         env:
-          INPUT_PATH: ${{ inputs.path }}
+          ANALYSIS_PATH: ${{ matrix.path }}
         run: |
-          set +e
-
-          if [[ -n "$INPUT_PATH" ]]; then
-            if [[ "$INPUT_PATH" =~ \.\. ]] || [[ "$INPUT_PATH" = /* ]]; then
-              echo "::error::Invalid path: must be relative, no '..'"
-              exit 1
-            fi
-
-            mapfile -t FILES < <(find "${GITHUB_WORKSPACE}/$INPUT_PATH" -type f \( -name "*.cc" -o -name "*.cpp" \) 2>/dev/null | head -100)
-            if [[ ${#FILES[@]} -eq 0 ]]; then
-              echo "::error::No source files found in $INPUT_PATH"
-              exit 1
-            fi
-
-            echo "Analyzing ${#FILES[@]} files in: $INPUT_PATH"
-            iwyu_tool.py -p . -j "$(nproc)" "${FILES[@]}" 2>&1 | tee iwyu-output.txt || true
-          else
-            echo "Analyzing all source files..."
-            cmake --build . --target all 2>&1 | tee iwyu-output.txt || true
-          fi
-
-          echo ""
-          echo "=== IWYU Summary ==="
-          grep -E "^(${GITHUB_WORKSPACE}/src/.*should (add|remove)|The full include-list)" iwyu-output.txt | head -200 || echo "No suggestions found"
+          iwyu_tool.py -p "${RUNNER_TEMP}/build" -j "$(nproc)" "${GITHUB_WORKSPACE}/${ANALYSIS_PATH}" 2>&1 | tee "${RUNNER_TEMP}/build/iwyu-output.txt"
 
       - name: Run Sanitizer Tests
-        if: contains(fromJSON('["asan", "ubsan", "tsan"]'), inputs.tool)
+        if: matrix.family == 'tsan'
         uses: ./.github/actions/run-unit-tests
-        env:
-          ASAN_OPTIONS: ${{ inputs.tool == 'asan' && 'detect_leaks=1:halt_on_error=1:check_initialization_order=1' || '' }}
-          LSAN_OPTIONS: ${{ inputs.tool == 'asan' && format('suppressions={0}/build/asan_suppressions.txt', runner.temp) || '' }}
-          UBSAN_OPTIONS: ${{ inputs.tool == 'ubsan' && format('print_stacktrace=1:halt_on_error=1:suppressions={0}/build/ubsan_suppressions.txt', runner.temp) || '' }}
-          TSAN_OPTIONS: ${{ inputs.tool == 'tsan' && format('second_deadlock_stack=1:halt_on_error=1:suppressions={0}/build/tsan_suppressions.txt', runner.temp) || '' }}
         with:
-          build-dir: ${{ runner.temp }}/build
-          junit-output: junit-results-analysis-${{ inputs.tool }}.xml
+          junit-output: junit-results-analysis-${{ matrix.tool }}.xml
           ctest-output: sanitizer-output.txt
           include-labels: 'Unit|Integration'
           exclude-labels: 'Flaky|Network|NoSanitizer'
@@ -206,10 +289,16 @@ jobs:
         if: always()
         uses: actions/upload-artifact@v7
         with:
-          name: ${{ inputs.tool }}-output
+          name: ${{ join(matrix.tools, '-') }}-output${{ matrix.shard_count > 1 && format('-{0}', matrix.shard) || '' }}
           path: |
+            ${{ runner.temp }}/build/analysis-output.txt
+            ${{ runner.temp }}/build/*-timings.json
+            ${{ runner.temp }}/build/*-diagnostics.json
+            ${{ runner.temp }}/build/*-progress.jsonl
+            ${{ runner.temp }}/build/*-raw.txt
+            ${{ runner.temp }}/build/clang-tidy-profiles/
             ${{ runner.temp }}/build/iwyu-output.txt
             ${{ runner.temp }}/build/sanitizer-output.txt
-            ${{ runner.temp }}/build/junit-results-analysis-${{ inputs.tool }}.xml
+            ${{ runner.temp }}/build/junit-results-analysis-${{ matrix.tool }}.xml
           if-no-files-found: ignore
           retention-days: 7

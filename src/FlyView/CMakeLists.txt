@@ -28,16 +28,15 @@ qt_add_qml_module(FlyViewModule
         FlyViewGeoMap.qml
         FlyViewGeoMapAdapter.qml
         FlyViewGeoMapChrome.qml
-        FlyViewGeoMapControls.qml
         FlyViewGeoProximityRadar.qml
-        FlyViewInsetViewer.qml
         FlyViewInstrumentPanel.qml
         FlyViewGripperButton.qml
         FlyViewGripperDropPanel.qml
         FlyViewMap.qml
         FlyViewMapClickDropPanel.qml
         FlyViewMissionCompleteDialog.qml
-        FlyViewPreFlightChecklistPopup.qml
+        FlyViewOccluders.qml
+        FlyViewOccluderViewer.qml
         FlyViewToolStrip.qml
         FlyViewToolStripActionList.qml
 
@@ -62,11 +61,12 @@ qt_add_qml_module(FlyViewModule
         OnScreenGimbalController.qml
         PreFlightBatteryCheck.qml
         PreFlightCheckList.qml
-        PreFlightCheckListShowAction.qml
         PreFlightGPSCheck.qml
         PreFlightRCCheck.qml
         PreFlightSensorsHealthCheck.qml
         PreFlightSoundCheck.qml
+        PreVehicleCheckList.qml
+        PreVehicleChecks.qml
         ProximityRadarValues.qml
         ProximityRadarVideoView.qml
         RoverChecklist.qml

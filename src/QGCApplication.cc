@@ -4,7 +4,6 @@
 #include <QtCore/QFile>
 #include <QtCore/QMetaMethod>
 #include <QtCore/QMetaObject>
-#include <QtCore/QRegularExpression>
 #include <QtCore/private/qthread_p.h>
 #include <QtGui/QFontDatabase>
 #include <QtGui/QIcon>
@@ -19,6 +18,7 @@
 #include "AudioOutput.h"
 #include "ColoredSvgImageProvider.h"
 #include "FollowMe.h"
+#include "GPSManager.h"
 #include "GraphicsSetup.h"
 #include "JoystickManager.h"
 #include "JsonParsing.h"
@@ -27,16 +27,15 @@
 #include "MAVLinkProtocol.h"
 #include "MavlinkSettings.h"
 #include "MultiVehicleManager.h"
-#include "NTRIPManager.h"
 #include "ParameterManager.h"
-#include "PositionManager.h"
 #include "QGCCommandLineParser.h"
 #include "QGCCorePlugin.h"
-#include "QGCFileDownload.h"
 #include "QGCImageProvider.h"
 #include "QGCLoggingCategory.h"
 #include "QGCLoggingCategoryManager.h"
+#include "QGCMapEngine.h"
 #include "QGCNetworkHelper.h"
+#include "QGCVersionCheck.h"
 #include "SettingsManager.h"
 #include "Vehicle.h"
 #include "VideoManager.h"
@@ -79,6 +78,10 @@ QGCApplication::QGCApplication(int& argc, char* argv[], const QGCCommandLinePars
         // Include test name or PID to prevent settings file conflicts when tests run in parallel
         if (!cli.unitTests.isEmpty()) {
             applicationName = QStringLiteral("%1_unittest_%2").arg(QGC_APP_NAME, cli.unitTests.first());
+            if (cli.unitTestShardIndex > 0) {
+                // Shards of one test also run in parallel
+                applicationName += QStringLiteral("_%1").arg(cli.unitTestShardIndex);
+            }
         } else {
             applicationName =
                 QStringLiteral("%1_unittest_%2").arg(QGC_APP_NAME).arg(QCoreApplication::applicationPid());
@@ -105,7 +108,7 @@ QGCApplication::QGCApplication(int& argc, char* argv[], const QGCCommandLinePars
                                << "Is writable?:" << settings.isWritable();
 
     if (!settings.isWritable()) {
-        qCWarning(QGCApplicationLog) << "Setings location is not writable";
+        qCWarning(QGCApplicationLog) << "Settings location is not writable";
     }
 
     // The setting will delete all settings on this boot
@@ -165,17 +168,13 @@ QGCApplication::QGCApplication(int& argc, char* argv[], const QGCCommandLinePars
 
     // Force old SVG Tiny 1.2 behavior for compatibility
     QSvgRenderer::setDefaultOptions(QtSvg::Tiny12FeaturesOnly);
-
-#ifndef QGC_DAILY_BUILD
-    _checkForNewVersion();
-#endif
 }
 
 void QGCApplication::setLanguage()
 {
     _locale = QLocale::system();
     qCDebug(QGCApplicationLog) << "System reported locale:" << _locale << "; Name" << _locale.name()
-                               << "; Preffered (used in maps): "
+                               << "; Preferred (used in maps): "
                                << (QLocale::system().uiLanguages().length() > 0 ? QLocale::system().uiLanguages()[0]
                                                                                 : "None");
 
@@ -285,11 +284,10 @@ bool QGCApplication::_initQmlRootWindow()
     _qmlAppEngine->addImageProvider(_qgcImageProviderId, new QGCImageProvider());
     _qmlAppEngine->addImageProvider(QLatin1String(ColoredSvgImageProvider::ProviderId), new ColoredSvgImageProvider());
 
+    // RHI graphics config / forced device must be applied before the root window's scene graph initializes. Android
+    // exposes the window synchronously when the root QML shows it, so configure it as soon as its surface exists.
+    GraphicsSetup::configureMainWindowOnCreation();
     QGCCorePlugin::instance()->createRootWindow(_qmlAppEngine);
-
-    // The root QQuickWindow exists now (load() is synchronous) but its scene graph has not been
-    // initialized yet -- the only safe point to apply RHI graphics config / forced device.
-    GraphicsSetup::configureMainWindow(mainRootWindow());
 
     return mainRootWindow() != nullptr;
 }
@@ -303,9 +301,8 @@ void QGCApplication::_initForNormalAppBoot()
     AudioOutput::instance()->init(SettingsManager::instance()->appSettings()->audioVolume(),
                                   SettingsManager::instance()->appSettings()->audioMuted());
     FollowMe::instance()->init();
-    QGCPositionManager::instance()->init();
-    NTRIPManager::instance()->init();
     LinkManager::instance()->init();
+    GPSManager::instance()->init();
     VideoManager::instance()->init(mainRootWindow());
 
     // Set the window icon now that custom plugin has a chance to override it
@@ -351,6 +348,7 @@ void QGCApplication::_initForNormalAppBoot()
 
     // Load known link configurations
     LinkManager::instance()->loadLinkConfigurationList();
+    QGCCorePlugin::instance()->linkConfigurationsLoaded(LinkManager::instance());
 
     // Probe for joysticks
     JoystickManager::instance()->init();
@@ -363,6 +361,10 @@ void QGCApplication::_initForNormalAppBoot()
 
     // Connect links with flag AutoconnectLink
     LinkManager::instance()->startAutoConnectedLinks();
+
+#ifndef QGC_DAILY_BUILD
+    QGCVersionCheck::instance()->start();
+#endif
 }
 
 void QGCApplication::reportMissingParameter(int componentId, const QString& name)
@@ -476,35 +478,6 @@ void QGCApplication::showRebootAppMessage(const QString& message, const QString&
     showAppMessage(message, title);
 }
 
-void QGCApplication::showRebootVehicleMessage(const QString& message, const QString& title)
-{
-    if (_rebootMessageDebounced()) {
-        return;
-    }
-
-    const QString dialogTitle = title.isEmpty() ? applicationName() : title;
-
-    if (runningUnitTests()) {
-        // Same log format as showAppMessage() so tests assert this via expectAppMessage()
-        qCDebug(QGCAppMessageLog) << "showAppMessage:" << dialogTitle << "-" << message;
-        if (!_uiTestMode) {
-            return;
-        }
-    }
-
-    QObject* const rootQmlObject = _rootQmlObject();
-    if (rootQmlObject) {
-        QVariant varReturn;
-        QVariant varMessage = QVariant::fromValue(message);
-        QMetaObject::invokeMethod(rootQmlObject, "_showRebootVehicleDialog", Q_RETURN_ARG(QVariant, varReturn),
-                                  Q_ARG(QVariant, dialogTitle), Q_ARG(QVariant, varMessage));
-    } else {
-        // UI isn't ready yet: fall back to the plain app message queue
-        _delayedAppMessages.append(QPair<QString, QString>(dialogTitle, message));
-        QTimer::singleShot(200, this, &QGCApplication::_showDelayedAppMessages);
-    }
-}
-
 void QGCApplication::_showDelayedAppMessages()
 {
     if (_rootQmlObject()) {
@@ -531,74 +504,6 @@ void QGCApplication::qmlAttemptWindowClose()
     if (_rootQmlObject()) {
         QMetaObject::invokeMethod(_rootQmlObject(), "attemptWindowClose");
     }
-}
-
-void QGCApplication::_checkForNewVersion()
-{
-    if (_runningUnitTests) {
-        return;
-    }
-
-    if (!_parseVersionText(applicationVersion(), _majorVersion, _minorVersion, _buildVersion)) {
-        return;
-    }
-
-    const QString versionCheckFile = QGCCorePlugin::instance()->stableVersionCheckFileUrl();
-    if (!versionCheckFile.isEmpty()) {
-        QGCFileDownload* const download = new QGCFileDownload(this);
-        (void) connect(download, &QGCFileDownload::finished, this,
-                       &QGCApplication::_qgcCurrentStableVersionDownloadComplete);
-        if (!download->start(versionCheckFile)) {
-            qCDebug(QGCApplicationLog) << "Download QGC stable version failed to start" << download->errorString();
-            download->deleteLater();
-        }
-    }
-}
-
-void QGCApplication::_qgcCurrentStableVersionDownloadComplete(bool success, const QString& localFile,
-                                                              const QString& errorMsg)
-{
-    if (success) {
-        QFile versionFile(localFile);
-        if (versionFile.open(QIODevice::ReadOnly)) {
-            QTextStream textStream(&versionFile);
-            const QString version = textStream.readLine();
-
-            qCDebug(QGCApplicationLog) << version;
-
-            int majorVersion, minorVersion, buildVersion;
-            if (_parseVersionText(version, majorVersion, minorVersion, buildVersion)) {
-                if (_majorVersion < majorVersion ||
-                    ((_majorVersion == majorVersion) && (_minorVersion < minorVersion)) ||
-                    ((_majorVersion == majorVersion) && (_minorVersion == minorVersion) &&
-                     (_buildVersion < buildVersion))) {
-                    showAppMessage(tr("There is a newer version of %1 available. You can download it from %2.")
-                                       .arg(applicationName())
-                                       .arg(QGCCorePlugin::instance()->stableDownloadLocation()),
-                                   tr("New Version Available"));
-                }
-            }
-        }
-    } else if (!errorMsg.isEmpty()) {
-        qCDebug(QGCApplicationLog) << "Download QGC stable version failed" << errorMsg;
-    }
-
-    sender()->deleteLater();
-}
-
-bool QGCApplication::_parseVersionText(const QString& versionString, int& majorVersion, int& minorVersion,
-                                       int& buildVersion)
-{
-    static const QRegularExpression regExp("v(\\d+)\\.(\\d+)\\.(\\d+)");
-    const QRegularExpressionMatch match = regExp.match(versionString);
-    if (match.hasMatch() && match.lastCapturedIndex() == 3) {
-        majorVersion = match.captured(1).toInt();
-        minorVersion = match.captured(2).toInt();
-        buildVersion = match.captured(3).toInt();
-        return true;
-    }
-
-    return false;
 }
 
 QString QGCApplication::cachedParameterMetaDataFile()
@@ -686,12 +591,6 @@ bool QGCApplication::compressEvent(QEvent* event, QObject* receiver, QPostEventL
         return QGuiApplication::compressEvent(event, receiver, postedEvents);
     }
 
-    // QMetaCallEvent::id() was removed in 6.11; its protected Data is reachable from a derived helper.
-    struct MetaCallHelper : public QMetaCallEvent {
-        int id() const { return d.method_offset_ + d.method_relative_; }
-    };
-    const auto methodId = [](const QMetaCallEvent *e) { return static_cast<const MetaCallHelper*>(e)->id(); };
-
     for (QPostEventList::iterator it = postedEvents->begin(); it != postedEvents->end(); ++it) {
         QPostEvent& cur = *it;
         if (cur.receiver != receiver || cur.event == 0 || cur.event->type() != event->type()) {
@@ -699,7 +598,7 @@ bool QGCApplication::compressEvent(QEvent* event, QObject* receiver, QPostEventL
         }
         const QMetaCallEvent* cur_mce = static_cast<QMetaCallEvent*>(cur.event);
         if (cur_mce->sender() != mce->sender() || cur_mce->signalId() != mce->signalId() ||
-            methodId(cur_mce) != methodId(mce)) {
+            cur_mce->id() != mce->id()) {
             continue;
         }
 
@@ -761,6 +660,7 @@ QGCImageProvider* QGCApplication::qgcImageProvider()
 
 void QGCApplication::shutdown()
 {
+    GPSManager::instance()->shutdown();
     qCDebug(QGCApplicationLog) << "Exit";
 
     if (_videoManagerInitialized) {
@@ -776,6 +676,10 @@ void QGCApplication::shutdown()
 
     QGCCorePlugin::instance()->cleanup();
 
+    // Close the tile cache database while the application object exists (the map engine is otherwise
+    // destroyed after it) and before test runs remove the cache directory holding it.
+    QGCMapEngine::closeInstance();
+
     if (_runningUnitTests || _simpleBootTest) {
         const QSettings settings;
         const QString settingsFile = settings.fileName();
@@ -787,15 +691,14 @@ void QGCApplication::shutdown()
             }
         }
 
-        // Remove the app-specific settings directory (parent of ParamCache)
-        QDir settingsAppDir(ParameterManager::parameterCacheDir());
-        settingsAppDir.cdUp();
-        if (settingsAppDir.exists()) {
-            if (settingsAppDir.removeRecursively()) {
-                qCDebug(QGCApplicationLog) << "Removed test run settings directory:" << settingsAppDir.absolutePath();
-            } else {
-                qCWarning(QGCApplicationLog)
-                    << "Failed to remove test run settings directory:" << settingsAppDir.absolutePath();
+        for (const auto location : {QStandardPaths::AppConfigLocation, QStandardPaths::CacheLocation}) {
+            QDir dir(QStandardPaths::writableLocation(location));
+            if (dir.exists()) {
+                if (dir.removeRecursively()) {
+                    qCDebug(QGCApplicationLog) << "Removed test run directory:" << dir.absolutePath();
+                } else {
+                    qCWarning(QGCApplicationLog) << "Failed to remove test run directory:" << dir.absolutePath();
+                }
             }
         }
 

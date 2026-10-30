@@ -6,13 +6,17 @@ on:
       - master
       - 'Stable*'
     tags:
-      - 'v*'
+      - 'v[0-9]+.[0-9]+.[0-9]+'
     paths-ignore:
       - 'docs/**'
   pull_request:
   merge_group:
   workflow_dispatch:
     inputs:
+      debug_runner:
+        description: 'Open an actor-only SSH session after a failure (up to 15 minutes, branches only)'
+        type: boolean
+        default: false
       build_type:
         description: 'Build type'
         required: false
@@ -30,9 +34,6 @@ permissions:
   contents: read
   actions: read
 
-env:
-  AQT_SOURCE: 'git+https://github.com/miurahr/aqtinstall.git@8d961e61720b3c06583517fbc68d57ec0a4e9f95'
-
 jobs:
   changes:
     uses: ./.github/workflows/_detect-changes.yml
@@ -43,7 +44,18 @@ jobs:
     name: Build ${{ matrix.arch }} ${{ matrix.build_type }}
     needs: changes
     if: needs.changes.outputs.should_build == 'true'
-    runs-on: ${{ matrix.runs_on }}
+    # Native arm64 stays on GitHub's windows-11-arm. The volume label repeats .github/runs-on.yml's
+    # windows-x64-builder volume: RunsOn reads that file from master only, so a PR changing it would
+    # otherwise build on the old disk. Pools ignore the label.
+    runs-on: >-
+      ${{
+        github.repository_owner == 'mavlink' && matrix.variant != 'arm64' &&
+        format('runs-on={0}-build-{1}-{2}/{3}',
+          github.run_id, github.run_attempt, strategy.job-index,
+          vars.RUNS_ON_WINDOWS_POOL != '' && format('pool={0}', vars.RUNS_ON_WINDOWS_POOL) ||
+          'runner=windows-x64-builder/volume=130gb') ||
+        matrix.hosted_runner
+      }}
     timeout-minutes: 120
 
     # id-token/attestations scoped here: only the attestation upload step needs them.
@@ -60,7 +72,7 @@ jobs:
         variant: [amd64, arm64, arm64-cross]
         include:
           - variant: amd64
-            runs_on: ${{ github.repository_owner == 'mavlink' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('runs-on={0}/runner=windows-x64-builder', github.run_id) || 'windows-2022' }}
+            hosted_runner: windows-2022
             host: windows
             arch: win64_msvc2022_64
             preset: Windows
@@ -68,7 +80,7 @@ jobs:
             gstreamer: true
 
           - variant: arm64
-            runs_on: windows-11-arm
+            hosted_runner: windows-11-arm
             host: windows_arm64
             arch: win64_msvc2022_arm64
             preset: Windows-arm64
@@ -76,7 +88,7 @@ jobs:
             gstreamer: true
 
           - variant: arm64-cross
-            runs_on: ${{ github.repository_owner == 'mavlink' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && format('runs-on={0}/runner=windows-x64-builder', github.run_id) || 'windows-2022' }}
+            hosted_runner: windows-2022
             host: windows
             arch: win64_msvc2022_arm64_cross_compiled
             preset: Windows-arm64
@@ -88,32 +100,36 @@ jobs:
         shell: cmd
 
     steps:
-      - name: Enable RunsOn magic cache
-        if: github.repository_owner == 'mavlink' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.variant != 'arm64'
-        uses: runs-on/action@v2
-        with:
-          metrics: cpu,network,memory,disk,io
-          show_costs: summary
-
+      # The Harden-Runner community tier audits GitHub-hosted runners only, not RunsOn.
       - name: Harden Runner
+        if: runner.environment == 'github-hosted'
         uses: step-security/harden-runner@v2
         with:
           egress-policy: audit
 
+      - name: Record build timeline
+        uses: Kesin11/actions-timeline@v3
+        continue-on-error: true
+        with:
+          show-waiting-runner: true
+
+      - name: Enable RunsOn magic cache
+        uses: runs-on/action@v2
+        with:
+          show_costs: summary
+
       - name: Checkout repo
         uses: actions/checkout@v7
         with:
-          fetch-depth: ${{ github.event_name == 'pull_request' && 1 || 0 }}
+          # Native package versions come from git describe and require reachable tags.
+          fetch-depth: 0
           persist-credentials: false
 
       - name: Install Visual Studio Build Tools
-        if: github.repository_owner == 'mavlink' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && matrix.variant != 'arm64'
+        if: runner.environment != 'github-hosted'
         uses: ./.github/actions/install-dependencies
         with:
-          gstreamer: 'false'
-          msvc: 'true'
           msvc-arm64: ${{ matrix.variant == 'arm64-cross' }}
-          nsis: 'true'
 
       - name: Build Setup
         id: build-setup
@@ -121,42 +137,33 @@ jobs:
         with:
           qt-host: ${{ matrix.host }}
           qt-arch: ${{ matrix.arch }}
-          aqt-source: ${{ env.AQT_SOURCE }}
           build-type: ${{ matrix.build_type }}
 
       - name: Configure
         uses: ./.github/actions/cmake-configure
         with:
-          build-dir: ${{ runner.temp }}/build
-          build-type: ${{ matrix.build_type }}
           preset: ${{ matrix.build_type == 'Debug' && format('{0}-debug', matrix.preset) || matrix.preset }}
           extra-args: >-
+            -DQGC_BUILD_PORTABLE_TESTS=${{ matrix.variant == 'amd64' && 'ON' || 'OFF' }}
             -DQGC_ENABLE_GST_VIDEOSTREAMING=${{ matrix.gstreamer && 'ON' || 'OFF' }}
+            -DQGC_CPACK_GENERATOR=NSIS
+            -DQGC_USE_LLD_LINK=${{ matrix.build_type == 'Debug' && 'ON' || 'OFF' }}
             ${{ matrix.variant == 'arm64-cross' && format('-DQT_HOST_PATH={0}', steps.build-setup.outputs.host_qt_root_dir) || '' }}
 
-      - name: Resolve GStreamer root
-        id: gst-root
-        if: matrix.gstreamer
-        shell: bash
-        run: |
-          python3 "${GITHUB_WORKSPACE}/.github/scripts/cmake_helper.py" cache-var \
-            --build-dir "${RUNNER_TEMP}/build" \
-            --name GStreamer_ROOT_DIR \
-            --required \
-            --output-key gst_root
-
-      - name: Add GStreamer to PATH
-        if: matrix.gstreamer
-        shell: bash
-        run: echo "${STEPS_GST_ROOT_OUTPUTS_GST_ROOT}/bin" >> "$GITHUB_PATH"
-        env:
-          STEPS_GST_ROOT_OUTPUTS_GST_ROOT: ${{ steps.gst-root.outputs.gst_root }}
-
       - name: Build
+        id: build
         uses: ./.github/actions/cmake-build
+
+      - name: Run portable tests
+        id: portable
+        if: ${{ !cancelled() && steps.build.outcome == 'success' && matrix.variant == 'amd64' }}
+        uses: ./.github/actions/run-unit-tests
         with:
-          build-dir: ${{ runner.temp }}/build
-          build-type: ${{ matrix.build_type }}
+          include-labels: Portable
+          junit-output: junit-portable.xml
+          ctest-output: portable-output.txt
+          report-name: Portable tests (windows)
+          artifact-name: test-results-portable-windows
 
       - name: Verify Executable
         if: matrix.build_type == 'Release' && matrix.variant != 'arm64-cross'
@@ -167,64 +174,32 @@ jobs:
           build-dir: ${{ runner.temp }}/build
 
       - name: Create Installer
-        uses: ./.github/actions/cmake-install
+        uses: ./.github/actions/cmake-build
         with:
-          build-dir: ${{ runner.temp }}\build
-          build-type: ${{ matrix.build_type }}
+          target: qgc-package
+          parallel: 'false'
 
-      - name: Install and verify installer
+      - name: Install, upgrade, and verify installer
         if: matrix.build_type == 'Release' && matrix.variant != 'arm64-cross'
         shell: pwsh
-        run: |
-          $buildDir = "${{ runner.temp }}\build"
-          $installerExe = Get-ChildItem -Path $buildDir -Filter "*installer*.exe" | Select-Object -First 1
-          if (-not $installerExe) {
-            Write-Error "Installer .exe not found in $buildDir"
-            exit 1
-          }
-          $installDir = "${{ runner.temp }}\qgc-install-test"
-          Write-Host "Installing $($installerExe.Name) to $installDir"
-          Start-Process -FilePath $installerExe.FullName -ArgumentList "/S", "/D=$installDir" -Wait -NoNewWindow
-          $binary = Join-Path $installDir "bin\QGroundControl.exe"
-          if (-not (Test-Path $binary)) {
-            Write-Error "QGroundControl.exe not found at $binary after install"
-            Get-ChildItem -Path $installDir -Recurse | Select-Object FullName
-            exit 1
-          }
-          $expectGstreamer = "${{ matrix.gstreamer }}" -eq "true"
-          $pluginDir = Join-Path $installDir "lib\gstreamer-1.0"
-          if (-not $expectGstreamer) {
-            Write-Host "GStreamer disabled for this build; skipping plugin verification"
-          } elseif (Test-Path $pluginDir) {
-            $pluginCount = (Get-ChildItem -Path $pluginDir -Filter "*.dll" | Measure-Object).Count
-            Write-Host "GStreamer plugins found: $pluginCount"
-            if ($pluginCount -eq 0) {
-              Write-Error "No GStreamer plugin DLLs found in $pluginDir"
-              exit 1
-            }
-          } else {
-            Write-Error "GStreamer plugin directory not found: $pluginDir"
-            exit 1
-          }
-
-      - name: Remove build SDK from PATH for installed verification
-        if: matrix.build_type == 'Release' && matrix.gstreamer
-        shell: pwsh
         env:
-          GST_ROOT: ${{ steps.gst-root.outputs.gst_root }}
-        run: |
-          $sdkBin = Join-Path $env:GST_ROOT "bin"
-          $sanitizedPath = (($env:PATH -split ';') | Where-Object { $_ -and ($_ -ne $sdkBin) }) -join ';'
-          "QGC_VERIFY_INSTALLED_PATH=$sanitizedPath" | Out-File -FilePath $env:GITHUB_ENV -Append -Encoding utf8
+          INSTALLER_PATH: ${{ runner.temp }}\build\${{ matrix.package }}.exe
+          OLD_INSTALL_DIR: ${{ runner.temp }}\qgc-install-old
+          INSTALL_DIR: ${{ runner.temp }}\qgc-install-test
+          EXPECT_GSTREAMER: ${{ matrix.gstreamer }}
+        run: ./deploy/windows/verify-installer.ps1 -Phase Install
 
       - name: Verify installed executable
         if: matrix.build_type == 'Release' && matrix.variant != 'arm64-cross'
         uses: ./.github/actions/verify-executable
-        env:
-          PATH: ${{ env.QGC_VERIFY_INSTALLED_PATH || env.PATH }}
         with:
-          binary-path: ${{ runner.temp }}\qgc-install-test\bin\QGroundControl.exe
+          binary-path: ${{ env.QGC_INSTALL_TEST_BINARY }}
           type: exe
+
+      - name: Uninstall and verify cleanup
+        if: matrix.build_type == 'Release' && matrix.variant != 'arm64-cross'
+        shell: pwsh
+        run: ./deploy/windows/verify-installer.ps1 -Phase Uninstall
 
       - name: Attest and Upload
         if: matrix.build_type == 'Release'
@@ -232,8 +207,35 @@ jobs:
         with:
           artifact-name: ${{ matrix.package }}.exe
           package-name: ${{ matrix.package }}
+          subject-name: ${{ matrix.package }}-windows
           aws-role-arn: ${{ secrets.AWS_ROLE_ARN }}
           aws-key-id: ${{ secrets.AWS_ACCESS_KEY_ID }}
           aws-secret-access-key: ${{ secrets.AWS_SECRET_ACCESS_KEY }}
           aws-distribution-id: ${{ secrets.AWS_DISTRIBUTION_ID }}
           upload-aws: ${{ matrix.variant == 'arm64-cross' && 'false' || 'true' }}
+
+      - name: Debug failed runner
+        if: ${{ failure() && !cancelled() && inputs.debug_runner && github.ref_type == 'branch' }}
+        timeout-minutes: 15
+        uses: ./.github/actions/debug-runner
+
+  # The required status check: a skipped matrix job reports an unexpanded name, so branch
+  # protection requires this stable name instead. always(): a skipped gate would count as passing.
+  windows-ok:
+    name: Windows
+    if: always()
+    needs: [changes, build]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions: {}
+    steps:
+      - name: Harden Runner
+        uses: step-security/harden-runner@v2
+        with:
+          egress-policy: audit
+
+      - name: Require every leg to pass
+        uses: re-actors/alls-green@v1.3.0
+        with:
+          allowed-skips: build
+          jobs: ${{ toJSON(needs) }}

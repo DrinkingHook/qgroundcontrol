@@ -1,7 +1,8 @@
 #pragma once
 
-#include "LinkConfiguration.h"
+#include <QtPositioning/QGeoCoordinate>
 
+#include "LinkConfiguration.h"
 #include "MAVLinkEnums.h"
 
 class MockConfiguration : public LinkConfiguration
@@ -14,6 +15,7 @@ class MockConfiguration : public LinkConfiguration
     Q_PROPERTY(bool enableCamera                         READ enableCamera                        WRITE setEnableCamera                        NOTIFY enableCameraChanged)
     Q_PROPERTY(bool enableGimbal                        READ enableGimbal                        WRITE setEnableGimbal                        NOTIFY enableGimbalChanged)
     Q_PROPERTY(bool enableProximity                      READ enableProximity                     WRITE setEnableProximity                     NOTIFY enableProximityChanged)
+    Q_PROPERTY(bool enableADSB READ enableADSB WRITE setEnableADSB NOTIFY enableADSBChanged)
     Q_PROPERTY(bool gimbalHasRollAxis                   READ gimbalHasRollAxis                   WRITE setGimbalHasRollAxis                   NOTIFY gimbalHasRollAxisChanged)
     Q_PROPERTY(bool gimbalHasPitchAxis                  READ gimbalHasPitchAxis                  WRITE setGimbalHasPitchAxis                  NOTIFY gimbalHasPitchAxisChanged)
     Q_PROPERTY(bool gimbalHasYawAxis                    READ gimbalHasYawAxis                    WRITE setGimbalHasYawAxis                    NOTIFY gimbalHasYawAxisChanged)
@@ -21,6 +23,7 @@ class MockConfiguration : public LinkConfiguration
     Q_PROPERTY(bool gimbalHasYawLock                    READ gimbalHasYawLock                    WRITE setGimbalHasYawLock                    NOTIFY gimbalHasYawLockChanged)
     Q_PROPERTY(bool gimbalHasRetract                    READ gimbalHasRetract                    WRITE setGimbalHasRetract                    NOTIFY gimbalHasRetractChanged)
     Q_PROPERTY(bool gimbalHasNeutral                    READ gimbalHasNeutral                    WRITE setGimbalHasNeutral                    NOTIFY gimbalHasNeutralChanged)
+    Q_PROPERTY(int  gimbalDeviceId                      READ gimbalDeviceId                      WRITE setGimbalDeviceId                      NOTIFY gimbalDeviceIdChanged)
     Q_PROPERTY(bool incrementVehicleId                   READ incrementVehicleId                  WRITE setIncrementVehicleId                  NOTIFY incrementVehicleIdChanged)
     Q_PROPERTY(bool cameraCaptureVideo                   READ cameraCaptureVideo                  WRITE setCameraCaptureVideo                  NOTIFY cameraCaptureVideoChanged)
     Q_PROPERTY(bool cameraCaptureImage                   READ cameraCaptureImage                  WRITE setCameraCaptureImage                  NOTIFY cameraCaptureImageChanged)
@@ -32,6 +35,7 @@ class MockConfiguration : public LinkConfiguration
     Q_PROPERTY(bool cameraHasTrackingPoint               READ cameraHasTrackingPoint              WRITE setCameraHasTrackingPoint              NOTIFY cameraHasTrackingPointChanged)
     Q_PROPERTY(bool cameraHasTrackingRectangle           READ cameraHasTrackingRectangle          WRITE setCameraHasTrackingRectangle          NOTIFY cameraHasTrackingRectangleChanged)
     Q_PROPERTY(int  videoStreamType                      READ videoStreamType                     WRITE setVideoStreamType                     NOTIFY videoStreamTypeChanged)
+    Q_PROPERTY(int homeLocation READ homeLocation WRITE setHomeLocation NOTIFY homeLocationChanged)
 
 public:
     explicit MockConfiguration(const QString &name, QObject *parent = nullptr);
@@ -49,6 +53,8 @@ public:
         OptionStayMavlinkV1       = 1 << 5,
         OptionAPMStartFreshParams = 1 << 6,
         OptionFtpCapability       = 1 << 7,
+        OptionNoRadioStatus       = 1 << 8,
+        OptionCompanionParams = 1 << 9,
     };
     Q_DECLARE_FLAGS(Options, Option)
     Q_FLAG(Options)
@@ -64,6 +70,16 @@ public:
         VideoStreamMpegTsTcp,   ///< MPEG-TS over TCP -> tcp://
     };
     Q_ENUM(VideoStreamType)
+
+    /// Simulated vehicle home position.
+    /// Order must match the combo box model in MockLinkSettings.qml / MockLink.qml.
+    enum HomeLocation
+    {
+        HomeLocationPX4SITL = 0,    ///< PX4 Gazebo SITL default (Zurich), allows mixing with a SITL vehicle
+        HomeLocationArduPilotSITL,  ///< ArduPilot SITL default (CMAC, Canberra)
+        HomeLocationTerrainTest,    ///< Location with good terrain elevation variation
+    };
+    Q_ENUM(HomeLocation)
 
     LinkType type() const final { return LinkConfiguration::TypeMock; }
     void copyFrom(const LinkConfiguration *source) final;
@@ -96,6 +112,14 @@ public:
     bool enableProximity() const { return _enableProximity; }
     void setEnableProximity(bool enableProximity) { _enableProximity = enableProximity; emit enableProximityChanged(); }
 
+    bool enableADSB() const { return _enableADSB; }
+
+    void setEnableADSB(bool enableADSB)
+    {
+        _enableADSB = enableADSB;
+        emit enableADSBChanged();
+    }
+
     bool gimbalHasRollAxis() const { return _gimbalHasRollAxis; }
     void setGimbalHasRollAxis(bool value) { _gimbalHasRollAxis = value; emit gimbalHasRollAxisChanged(); }
     bool gimbalHasPitchAxis() const { return _gimbalHasPitchAxis; }
@@ -110,6 +134,9 @@ public:
     void setGimbalHasRetract(bool value) { _gimbalHasRetract = value; emit gimbalHasRetractChanged(); }
     bool gimbalHasNeutral() const { return _gimbalHasNeutral; }
     void setGimbalHasNeutral(bool value) { _gimbalHasNeutral = value; emit gimbalHasNeutralChanged(); }
+    /// Gimbal device id: 1-6 for an autopilot-attached gimbal (messages come from the manager compid), else the gimbal's own compid
+    int gimbalDeviceId() const { return _gimbalDeviceId; }
+    void setGimbalDeviceId(int value) { _gimbalDeviceId = value; emit gimbalDeviceIdChanged(); }
 
     bool cameraCaptureVideo() const { return _cameraCaptureVideo; }
     void setCameraCaptureVideo(bool value) { _cameraCaptureVideo = value; emit cameraCaptureVideoChanged(); }
@@ -141,11 +168,36 @@ public:
         return ((value >= VideoStreamNone) && (value <= VideoStreamMpegTsTcp)) ? static_cast<VideoStreamType>(value) : VideoStreamNone;
     }
 
+    int homeLocation() const { return static_cast<int>(_homeLocation); }
+
+    void setHomeLocation(int value)
+    {
+        _homeLocation = homeLocationFromInt(value);
+        emit homeLocationChanged();
+    }
+
+    HomeLocation homeLocationEnum() const { return _homeLocation; }
+
+    /// Maps an int (QML combo index / persisted setting) to a valid HomeLocation.
+    /// Out-of-range values (e.g. corrupted settings) map to HomeLocationPX4SITL.
+    static HomeLocation homeLocationFromInt(int value)
+    {
+        return ((value >= HomeLocationPX4SITL) && (value <= HomeLocationTerrainTest)) ? static_cast<HomeLocation>(value)
+                                                                                      : HomeLocationPX4SITL;
+    }
+
+    /// Home coordinate, altitude AMSL, for the given location
+    static QGeoCoordinate homeCoordinate(HomeLocation location);
+
     enum FailureMode_t {
         FailNone,                                                   ///< No failures
         FailParamNoResponseToRequestList,                           ///< Do not respond to PARAM_REQUEST_LIST
         FailMissingParamOnInitialRequest,                           ///< Not all params are sent on initial request, should still succeed since QGC will re-query missing params
         FailMissingParamOnAllRequests,                              ///< Not all params are sent on initial request, QGC retries will fail as well
+        FailMissingParamOnAllRequestsNonDefaultComponent,           ///< Adds a second (non-autopilot) param component which never sends one of its params
+        FailMissingParamSharedIndexAcrossComponents,                ///< Autopilot never sends its param at index 1; second component skips its index 1 on initial request only
+        FailNonDefaultComponentDead,                                ///< Second component streams only its first two params and never answers a read
+        FailNonDefaultComponentLossy,                               ///< Second component streams only its first two params and drops the first read of every param
         FailInitialConnectRequestMessageAutopilotVersionFailure,    ///< REQUEST_MESSAGE:AUTOPILOT_VERSION returns failure
         FailInitialConnectRequestMessageAutopilotVersionLost,       ///< REQUEST_MESSAGE:AUTOPILOT_VERSION success, AUTOPILOT_VERSION never sent
     };
@@ -163,6 +215,10 @@ public:
 
     // Test-only: when true, outgoing traffic never upgrades from MAVLink v1 to v2,
     // simulating a vehicle which only supports MAVLink v1. Not persisted.
+    quint32 systemId() const { return _systemId; }
+
+    void setSystemId(quint32 systemId) { _systemId = systemId; }
+
     bool stayMavlinkV1() const { return _stayMavlinkV1; }
     void setStayMavlinkV1(bool stayV1) { _stayMavlinkV1 = stayV1; }
 
@@ -170,6 +226,16 @@ public:
     // in AUTOPILOT_VERSION. Not persisted.
     bool ftpCapability() const { return _ftpCapability; }
     void setFtpCapability(bool ftpCapability) { _ftpCapability = ftpCapability; }
+
+    // Test-only: when false, RADIO_STATUS is not streamed, so the link is not detected as a radio link. Not persisted.
+    bool sendRadioStatus() const { return _sendRadioStatus; }
+    void setSendRadioStatus(bool sendRadioStatus) { _sendRadioStatus = sendRadioStatus; }
+
+    // Test-only: when true, an onboard computer component sends its own HEARTBEAT and serves its own params
+    // over the parameter protocol only, as companion software does. Not persisted.
+    bool companionParams() const { return _companionParams; }
+
+    void setCompanionParams(bool companionParams) { _companionParams = companionParams; }
 
 signals:
     void firmwareChanged();
@@ -179,6 +245,7 @@ signals:
     void enableCameraChanged();
     void enableGimbalChanged();
     void enableProximityChanged();
+    void enableADSBChanged();
     void gimbalHasRollAxisChanged();
     void gimbalHasPitchAxisChanged();
     void gimbalHasYawAxisChanged();
@@ -186,6 +253,7 @@ signals:
     void gimbalHasYawLockChanged();
     void gimbalHasRetractChanged();
     void gimbalHasNeutralChanged();
+    void gimbalDeviceIdChanged();
     void incrementVehicleIdChanged();
     void cameraCaptureVideoChanged();
     void cameraCaptureImageChanged();
@@ -197,6 +265,7 @@ signals:
     void cameraHasTrackingPointChanged();
     void cameraHasTrackingRectangleChanged();
     void videoStreamTypeChanged();
+    void homeLocationChanged();
 
 private:
     MAV_AUTOPILOT _firmwareType = MAV_AUTOPILOT_PX4;
@@ -206,14 +275,18 @@ private:
     bool _enableCamera = false;
     bool _enableGimbal = false;
     bool _enableProximity = false;
+    bool _enableADSB = false;
     FailureMode_t _failureMode = FailNone;
     bool _incrementVehicleId = true;
     uint16_t _boardVendorId = 0;
     uint16_t _boardProductId = 0;
     bool _startArmed = false;
     bool _preloadMission = false;
+    quint32 _systemId = 0;  ///< Test override; zero allocates the next mock vehicle ID.
     bool _stayMavlinkV1 = false;
     bool _ftpCapability = false;
+    bool _sendRadioStatus = true;
+    bool _companionParams = false;
 
     // Camera capability flags (defaults match current Camera 1 configuration)
     bool _cameraCaptureVideo = true;
@@ -226,6 +299,7 @@ private:
     bool _cameraHasTrackingPoint = true;
     bool _cameraHasTrackingRectangle = true;
     VideoStreamType _videoStreamType = VideoStreamNone;
+    HomeLocation _homeLocation = HomeLocationPX4SITL;
 
     // Gimbal capability flags (defaults - all enabled)
     bool _gimbalHasRollAxis = true;
@@ -235,6 +309,7 @@ private:
     bool _gimbalHasYawLock = true;
     bool _gimbalHasRetract = true;
     bool _gimbalHasNeutral = true;
+    int _gimbalDeviceId = MAV_COMP_ID_GIMBAL;
 
     static constexpr const char *_firmwareTypeKey = "FirmwareType";
     static constexpr const char *_vehicleTypeKey = "VehicleType";
@@ -243,6 +318,7 @@ private:
     static constexpr const char *_enableCameraKey = "EnableCamera";
     static constexpr const char *_enableGimbalKey = "EnableGimbal";
     static constexpr const char *_enableProximityKey = "EnableProximity";
+    static constexpr const char* _enableADSBKey = "EnableADSB";
     static constexpr const char *_gimbalHasRollAxisKey = "GimbalHasRollAxis";
     static constexpr const char *_gimbalHasPitchAxisKey = "GimbalHasPitchAxis";
     static constexpr const char *_gimbalHasYawAxisKey = "GimbalHasYawAxis";
@@ -250,6 +326,7 @@ private:
     static constexpr const char *_gimbalHasYawLockKey = "GimbalHasYawLock";
     static constexpr const char *_gimbalHasRetractKey = "GimbalHasRetract";
     static constexpr const char *_gimbalHasNeutralKey = "GimbalHasNeutral";
+    static constexpr const char *_gimbalDeviceIdKey = "GimbalDeviceId";
     static constexpr const char *_incrementVehicleIdKey = "IncrementVehicleId";
     static constexpr const char *_failureModeKey = "FailureMode";
     static constexpr const char *_cameraCaptureVideoKey = "CameraCaptureVideo";
@@ -262,6 +339,7 @@ private:
     static constexpr const char *_cameraHasTrackingPointKey = "CameraHasTrackingPoint";
     static constexpr const char *_cameraHasTrackingRectangleKey = "CameraHasTrackingRectangle";
     static constexpr const char *_videoStreamTypeKey = "VideoStreamType";
+    static constexpr const char* _homeLocationKey = "HomeLocation";
 };
 
 Q_DECLARE_OPERATORS_FOR_FLAGS(MockConfiguration::Options)

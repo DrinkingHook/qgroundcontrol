@@ -10,6 +10,7 @@
 import QtPositioning
 import QtQuick.Shapes
 
+import QGroundControl
 import QGroundControl.GeoMap
 
 /// Base visual shared by Fixed Wing and VTOL landing patterns on GeoMap:
@@ -27,6 +28,8 @@ Item {
     // DEM-vs-home-AMSL bias, wired by GeoMapMissionItems (see GeoMapWaypointItem)
     property real homeTerrainBias: 0
     property string landingLabel: ""   ///< Label for the landing-point marker (VTOL overrides to "Land")
+    property real node3DOpacity: 1     ///< Dimming of the markers' 3D nodes, see GeoMapItem.node3DOpacity
+    property bool pickable: true       ///< The markers take clicks
 
     signal clicked()
 
@@ -54,7 +57,7 @@ Item {
     Shape {
         visible: root.item.landingCoordSet && flightPathProjector.projected
         ShapePath {
-            strokeColor: "#be781c"
+            strokeColor: QGroundControl.globalPalette.mapMissionTrajectory
             strokeWidth: 2
             fillColor: "transparent"
             PathPolyline { path: flightPathProjector.screenPoints }
@@ -99,10 +102,12 @@ Item {
         index: root.item.sequenceNumber
         label: root._useLoiterToAlt ? qsTr("Loiter") : qsTr("Approach")
         checked: root.item.isCurrentItem
+        node3DOpacity: root.node3DOpacity
         visible: root.item.landingCoordSet
 
         MouseArea {
             anchors.fill: parent
+            enabled: root.pickable
             onClicked: root.clicked()
         }
     }
@@ -118,10 +123,12 @@ Item {
         index: root.item.lastSequenceNumber
         label: root.landingLabel
         checked: root.item.isCurrentItem
+        node3DOpacity: root.node3DOpacity
         visible: root.item.landingCoordSet
 
         MouseArea {
             anchors.fill: parent
+            enabled: root.pickable
             onClicked: root.clicked()
         }
     }

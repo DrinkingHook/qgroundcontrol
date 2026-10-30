@@ -1,26 +1,36 @@
-#include "QmlObjectListModel.h"
 #include "MissionControllerTest.h"
+
+#include <QtCore/QRegularExpression>
+#include <QtCore/QScopeGuard>
+#include <QtCore/QTemporaryDir>
+#include <QtMath>
+#include <QtTest/QSignalSpy>
 
 #include "AppSettings.h"
 #include "CameraCalc.h"
 #include "CorridorScanComplexItem.h"
 #include "FlightPathSegment.h"
-#include "StructureScanComplexItem.h"
-#include "SurveyComplexItem.h"
-#include "UnitTestCoords.h"
+#include "LandingComplexItem.h"
 #include "MissionController.h"
 #include "MissionSettingsItem.h"
+#include "MultiSignalSpy.h"
 #include "PlanMasterController.h"
 #include "PlanViewSettings.h"
+#include "QmlObjectListModel.h"
 #include "SettingsManager.h"
 #include "SimpleMissionItem.h"
+#include "StructureScanComplexItem.h"
+#include "SurveyComplexItem.h"
+#include "TakeoffMissionItem.h"
 #include "TestFixtures.h"
-#include "MultiSignalSpy.h"
+#include "UnitTestCoords.h"
+#include "UnitsSettings.h"
+#include "Vehicle.h"
+#include "VehicleSupports.h"
 
-#include <QtCore/QRegularExpression>
-#include <QtCore/QTemporaryDir>
 using namespace TestFixtures;
 
+MissionControllerTest::MissionControllerTest() = default;
 MissionControllerTest::~MissionControllerTest() = default;
 
 namespace {
@@ -44,6 +54,17 @@ void MissionControllerTest::_initForFirmwareType(MAV_AUTOPILOT firmwareType)
     SettingsManager::instance()->appSettings()->offlineEditingFirmwareClass()->setRawValue(
         QGCMAVLink::firmwareClass(firmwareType));
     _masterController = std::make_unique<PlanMasterController>();
+    _startMasterController();
+}
+
+void MissionControllerTest::_initForVehicleType(MAV_AUTOPILOT firmwareType, MAV_TYPE vehicleType)
+{
+    _masterController = std::make_unique<PlanMasterController>(firmwareType, vehicleType);
+    _startMasterController();
+}
+
+void MissionControllerTest::_startMasterController()
+{
     _masterController->setFlyView(false);
     _missionController = _masterController->missionController();
     MultiSignalSpy missionControllerSpy;
@@ -66,6 +87,195 @@ void MissionControllerTest::_initForFirmwareType(MAV_AUTOPILOT firmwareType)
     QmlObjectListModel* simpleFlightPathSegments = _missionController->simpleFlightPathSegments();
     QVERIFY(simpleFlightPathSegments);
     QCOMPARE(simpleFlightPathSegments->count(), 0);
+}
+
+void MissionControllerTest::_testVTOLTakeoffModes_data()
+{
+    QTest::addColumn<int>("firmwareType");
+    QTest::addColumn<int>("vehicleType");
+    QTest::addColumn<bool>("useMulticopterTakeoff");
+    QTest::addColumn<bool>("supportsMulticopterTakeoff");
+    QTest::addColumn<int>("expectedCommand");
+    QTest::addColumn<bool>("expectedSameLocation");
+    QTest::addColumn<int>("expectedWaypointVTOLMode");
+
+    QTest::newRow("PX4 VTOL default")
+        << int(MAV_AUTOPILOT_PX4) << int(MAV_TYPE_VTOL_TAILSITTER_QUADROTOR)
+        << false << true << int(MAV_CMD_NAV_VTOL_TAKEOFF) << false << int(QGCMAVLink::VehicleClassFixedWing);
+    QTest::newRow("PX4 VTOL multicopter")
+        << int(MAV_AUTOPILOT_PX4) << int(MAV_TYPE_VTOL_TAILSITTER_QUADROTOR)
+        << true << true << int(MAV_CMD_NAV_TAKEOFF) << true << int(QGCMAVLink::VehicleClassMultiRotor);
+    QTest::newRow("PX4 multicopter unchanged")
+        << int(MAV_AUTOPILOT_PX4) << int(MAV_TYPE_QUADROTOR)
+        << false << false << int(MAV_CMD_NAV_TAKEOFF) << true << int(QGCMAVLink::VehicleClassGeneric);
+    QTest::newRow("PX4 fixed wing unchanged")
+        << int(MAV_AUTOPILOT_PX4) << int(MAV_TYPE_FIXED_WING)
+        << false << false << int(MAV_CMD_NAV_TAKEOFF) << false << int(QGCMAVLink::VehicleClassGeneric);
+}
+
+void MissionControllerTest::_testVTOLTakeoffModes()
+{
+    QFETCH(int, firmwareType);
+    QFETCH(int, vehicleType);
+    QFETCH(bool, useMulticopterTakeoff);
+    QFETCH(bool, supportsMulticopterTakeoff);
+    QFETCH(int, expectedCommand);
+    QFETCH(bool, expectedSameLocation);
+    QFETCH(int, expectedWaypointVTOLMode);
+
+    _initForVehicleType(static_cast<MAV_AUTOPILOT>(firmwareType), static_cast<MAV_TYPE>(vehicleType));
+
+    Vehicle* controllerVehicle = _masterController->controllerVehicle();
+    QVERIFY(controllerVehicle);
+    QCOMPARE(controllerVehicle->supports()->vtolMulticopterTakeoff(), supportsMulticopterTakeoff);
+
+    const QGeoCoordinate home = Coord::zurich();
+    _missionController->setHomePosition(home);
+    VisualMissionItem* visualTakeoff = useMulticopterTakeoff
+        ? _missionController->insertVTOLMulticopterTakeoffItem(home, 1)
+        : _missionController->insertTakeoffItem(home, 1);
+    QVERIFY(visualTakeoff);
+
+    TakeoffMissionItem* takeoffItem = qobject_cast<TakeoffMissionItem*>(visualTakeoff);
+    QVERIFY(takeoffItem);
+    QCOMPARE(takeoffItem->mavCommand(), static_cast<MAV_CMD>(expectedCommand));
+    QCOMPARE(takeoffItem->launchTakeoffAtSameLocation(), expectedSameLocation);
+    if (useMulticopterTakeoff) {
+        QCOMPARE(takeoffItem->commandName(), QStringLiteral("Multicopter takeoff"));
+        QCOMPARE(takeoffItem->commandDescription(),
+                 QStringLiteral("Take off vertically and continue the mission in multicopter mode."));
+    }
+
+    SimpleMissionItem* waypoint = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(100.0, 0.0), 2));
+    QVERIFY(waypoint);
+
+    if (controllerVehicle->vtol()) {
+        QCOMPARE_TRUE_WAIT(waypoint->property("previousVTOLMode").toInt(), expectedWaypointVTOLMode, TestTimeout::mediumMs());
+    }
+}
+
+void MissionControllerTest::_testArduPilotVTOLOrdinaryTakeoffCompatibility()
+{
+    if (!apmFirmwareSupported()) {
+        QSKIP("ArduPilot support not registered in this build");
+    }
+
+    _initForVehicleType(MAV_AUTOPILOT_ARDUPILOTMEGA, MAV_TYPE_VTOL_TAILSITTER_QUADROTOR);
+
+    Vehicle* controllerVehicle = _masterController->controllerVehicle();
+    QVERIFY(controllerVehicle);
+    QCOMPARE(controllerVehicle->supports()->vtolMulticopterTakeoff(), false);
+
+    const QGeoCoordinate home = Coord::zurich();
+    _missionController->setHomePosition(home);
+    MissionSettingsItem* settingsItem = _missionController->visualItems()->value<MissionSettingsItem*>(0);
+    QVERIFY(settingsItem);
+
+    TakeoffMissionItem* defaultTakeoffItem = qobject_cast<TakeoffMissionItem*>(
+        _missionController->insertTakeoffItem(home, 1));
+    QVERIFY(defaultTakeoffItem);
+    QCOMPARE(defaultTakeoffItem->mavCommand(), MAV_CMD_NAV_VTOL_TAKEOFF);
+
+    SimpleMissionItem* waypoint = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(100.0, 0.0), 2));
+    QVERIFY(waypoint);
+    QCOMPARE_TRUE_WAIT(
+        waypoint->property("previousVTOLMode").toInt(),
+        int(QGCMAVLink::VehicleClassFixedWing),
+        TestTimeout::mediumMs());
+
+    TakeoffMissionItem ordinaryTakeoffItem(
+        MAV_CMD_NAV_TAKEOFF, _masterController.get(), false /* flyView */, settingsItem, false /* forLoad */);
+    // ArduPilot NAV_TAKEOFF is altitude-only, so launch and takeoff stay co-located regardless of the PX4 capability
+    QCOMPARE(ordinaryTakeoffItem.launchTakeoffAtSameLocation(), true);
+}
+
+void MissionControllerTest::_testUnsupportedVTOLMulticopterTakeoff()
+{
+    _initForVehicleType(MAV_AUTOPILOT_PX4, MAV_TYPE_QUADROTOR);
+    _missionController->setHomePosition(Coord::zurich());
+    const int initialCount = _missionController->visualItems()->count();
+
+    expectLogMessage("PlanManager.MissionController", QtWarningMsg,
+                     QRegularExpression(QStringLiteral("Multicopter takeoff requested for an unsupported vehicle")));
+    QVERIFY(!_missionController->insertVTOLMulticopterTakeoffItem(Coord::zurich(), 1));
+    verifyExpectedLogMessage();
+    QCOMPARE(_missionController->visualItems()->count(), initialCount);
+}
+
+void MissionControllerTest::_testVTOLMulticopterTakeoffAfterFixedWingTransition()
+{
+    _initForVehicleType(MAV_AUTOPILOT_PX4, MAV_TYPE_VTOL_TAILSITTER_QUADROTOR);
+
+    const QGeoCoordinate home = Coord::zurich();
+    _missionController->setHomePosition(home);
+
+    QVERIFY(_missionController->insertVTOLMulticopterTakeoffItem(home, 1));
+
+    SimpleMissionItem* transitionItem = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(QGeoCoordinate(), 2));
+    QVERIFY(transitionItem);
+    transitionItem->setCommand(MAV_CMD_DO_VTOL_TRANSITION);
+    transitionItem->missionItem().setParam1(MAV_VTOL_STATE_FW);
+
+    TakeoffMissionItem* takeoffItem = qobject_cast<TakeoffMissionItem*>(
+        _missionController->insertVTOLMulticopterTakeoffItem(home, 3));
+    QVERIFY(takeoffItem);
+
+    SimpleMissionItem* waypoint = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(100.0, 0.0), 4));
+    QVERIFY(waypoint);
+
+    QCOMPARE_TRUE_WAIT(
+        takeoffItem->property("previousVTOLMode").toInt(),
+        int(QGCMAVLink::VehicleClassFixedWing),
+        TestTimeout::mediumMs());
+    QCOMPARE_TRUE_WAIT(
+        waypoint->property("previousVTOLMode").toInt(),
+        int(QGCMAVLink::VehicleClassMultiRotor),
+        TestTimeout::mediumMs());
+}
+
+void MissionControllerTest::_testVTOLTakeoffJsonRoundTrip_data()
+{
+    QTest::addColumn<bool>("useMulticopterTakeoff");
+    QTest::addColumn<int>("expectedCommand");
+
+    QTest::newRow("VTOL takeoff") << false << int(MAV_CMD_NAV_VTOL_TAKEOFF);
+    QTest::newRow("multicopter takeoff") << true << int(MAV_CMD_NAV_TAKEOFF);
+}
+
+void MissionControllerTest::_testVTOLTakeoffJsonRoundTrip()
+{
+    QFETCH(bool, useMulticopterTakeoff);
+    QFETCH(int, expectedCommand);
+
+    _initForVehicleType(MAV_AUTOPILOT_PX4, MAV_TYPE_VTOL_TAILSITTER_QUADROTOR);
+
+    const QGeoCoordinate home = Coord::zurich();
+    _missionController->setHomePosition(home);
+    VisualMissionItem* visualTakeoff = useMulticopterTakeoff
+        ? _missionController->insertVTOLMulticopterTakeoffItem(home, 1)
+        : _missionController->insertTakeoffItem(home, 1);
+    TakeoffMissionItem* takeoffItem = qobject_cast<TakeoffMissionItem*>(visualTakeoff);
+    QVERIFY(takeoffItem);
+    takeoffItem->setCoordinate(home.atDistanceAndAzimuth(50.0, 0.0));
+    QVERIFY(_missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(100.0, 0.0), 2));
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString filename = tempDir.filePath(QStringLiteral("VTOLTakeoff.plan"));
+    QVERIFY(_masterController->saveToFile(filename));
+
+    _masterController->removeAll();
+    _masterController->loadFromFile(filename);
+
+    QmlObjectListModel* visualItems = _missionController->visualItems();
+    QCOMPARE(visualItems->count(), 3);
+    TakeoffMissionItem* loadedTakeoff = visualItems->value<TakeoffMissionItem*>(1);
+    QVERIFY(loadedTakeoff);
+    QCOMPARE(loadedTakeoff->mavCommand(), static_cast<MAV_CMD>(expectedCommand));
 }
 
 void MissionControllerTest::_testEmptyVehicle_data()
@@ -132,6 +342,54 @@ void MissionControllerTest::_testInsertValidityHomePositionGating()
     QCOMPARE(boolProperty("isInsertLandValid"), true);
     QCOMPARE(boolProperty("isInsertROIValid"), true);
     QCOMPARE(boolProperty("flyThroughCommandsAllowed"), true);
+}
+
+void MissionControllerTest::_testLandToolInsertsSingleRtl_data()
+{
+    QTest::addColumn<int>("vehicleClass");
+
+    QTest::newRow("RoverBoat") << static_cast<int>(QGCMAVLink::VehicleClassRoverBoat);
+    QTest::newRow("MultiRotor") << static_cast<int>(QGCMAVLink::VehicleClassMultiRotor);
+}
+
+void MissionControllerTest::_testLandToolInsertsSingleRtl()
+{
+    // Multiple landing patterns are a fixed-wing/VTOL concept. For other vehicle types the
+    // Land tool inserts RTL and must not offer a second insert once the plan has one.
+    // Offline planning (no connected vehicle) matches the report in issue #14957.
+    QFETCH(int, vehicleClass);
+
+    AppSettings* appSettings = SettingsManager::instance()->appSettings();
+    appSettings->offlineEditingFirmwareClass()->setRawValue(QGCMAVLink::firmwareClass(MAV_AUTOPILOT_ARDUPILOTMEGA));
+    appSettings->offlineEditingVehicleClass()->setRawValue(vehicleClass);
+    Fact* const allowMultipleLandingPatterns = SettingsManager::instance()->planViewSettings()->allowMultipleLandingPatterns();
+    const QVariant savedAllowMultiple = allowMultipleLandingPatterns->rawValue();
+    const auto restoreGuard = qScopeGuard([allowMultipleLandingPatterns, savedAllowMultiple] { allowMultipleLandingPatterns->setRawValue(savedAllowMultiple); });
+    allowMultipleLandingPatterns->setRawValue(true);
+
+    _masterController = std::make_unique<PlanMasterController>();
+    _masterController->setFlyView(false);
+    _missionController = _masterController->missionController();
+    MultiSignalSpy missionControllerSpy;
+    QVERIFY(missionControllerSpy.init(_missionController));
+    _masterController->start();
+    QVERIFY(missionControllerSpy.waitForSignal("visualItemsReset", TestTimeout::mediumMs()));
+
+    _missionController->setHomePosition(Coord::zurich());
+
+    // Vehicles which support a takeoff command only allow takeoff insert on an empty plan
+    if (!_missionController->property("isInsertLandValid").toBool()) {
+        QVERIFY(_missionController->insertTakeoffItem(Coord::zurich(), 1, true /* makeCurrentItem */));
+    }
+    QCOMPARE(_missionController->property("isInsertLandValid").toBool(), true);
+
+    VisualMissionItem* landItem = _missionController->insertLandItem(Coord::zurich(), -1, true /* makeCurrentItem */);
+    SimpleMissionItem* simpleItem = qobject_cast<SimpleMissionItem*>(landItem);
+    QVERIFY(simpleItem);
+    QCOMPARE(simpleItem->mavCommand(), MAV_CMD_NAV_RETURN_TO_LAUNCH);
+
+    QCOMPARE(_missionController->property("hasLandItem").toBool(), true);
+    QCOMPARE(_missionController->property("isInsertLandValid").toBool(), false);
 }
 
 void MissionControllerTest::_testGimbalRecalc()
@@ -242,6 +500,53 @@ void MissionControllerTest::_testVehicleYawRecalc()
     }
 }
 
+void MissionControllerTest::_testLoiterTurnsDistance()
+{
+    _initForVehicleType(MAV_AUTOPILOT_PX4, MAV_TYPE_FIXED_WING);
+
+    const QGeoCoordinate coordinate = Coord::zurich();
+    _missionController->setHomePosition(coordinate);
+    SimpleMissionItem* loiterItem =
+        qobject_cast<SimpleMissionItem*>(_missionController->insertSimpleMissionItem(coordinate, 1));
+    QVERIFY(loiterItem);
+
+    loiterItem->setCommand(MAV_CMD_NAV_LOITER_TURNS);
+    const double initialDistance =
+        2.0 * M_PI * qAbs(loiterItem->missionItem().param3()) * qAbs(loiterItem->missionItem().param1());
+    QVERIFY(initialDistance > 0.0);
+    QCOMPARE(loiterItem->loiterDistance(), initialDistance);
+    QCOMPARE_TRUE_WAIT(_missionController->missionTotalDistance(), initialDistance, TestTimeout::mediumMs());
+
+    loiterItem->missionItem().setParam3(40.0);
+    loiterItem->missionItem().setParam1(2.5);
+    const double turnsDistance = 2.0 * M_PI * 40.0 * 2.5;
+    QCOMPARE(loiterItem->loiterDistance(), turnsDistance);
+    QCOMPARE_TRUE_WAIT(_missionController->missionTotalDistance(), turnsDistance, TestTimeout::mediumMs());
+
+    loiterItem->missionItem().setParam3(-25.0);
+
+    const double expectedDistance = 2.0 * M_PI * 25.0 * 2.5;
+    QCOMPARE(loiterItem->loiterDistance(), expectedDistance);
+    QCOMPARE_TRUE_WAIT(_missionController->missionTotalDistance(), expectedDistance, TestTimeout::mediumMs());
+    QCOMPARE(_missionController->missionPlannedDistance(), expectedDistance);
+    QCOMPARE(_missionController->missionCruiseDistance(), expectedDistance);
+    QCOMPARE(_missionController->missionTime(),
+             expectedDistance / _masterController->controllerVehicle()->defaultCruiseSpeed());
+
+    loiterItem->missionItem().setParam3(0.0);
+    QCOMPARE(loiterItem->loiterDistance(), 0.0);
+    QCOMPARE_TRUE_WAIT(_missionController->missionTotalDistance(), 0.0, TestTimeout::mediumMs());
+
+    loiterItem->missionItem().setParam3(25.0);
+    QCOMPARE_TRUE_WAIT(_missionController->missionTotalDistance(), expectedDistance, TestTimeout::mediumMs());
+
+    QSignalSpy loiterDistanceSpy(loiterItem, &SimpleMissionItem::loiterDistanceChanged);
+    loiterItem->setCommand(MAV_CMD_NAV_WAYPOINT);
+    QVERIFY(loiterDistanceSpy.count() > 0);
+    QCOMPARE(loiterItem->loiterDistance(), 0.0);
+    QCOMPARE_TRUE_WAIT(_missionController->missionTotalDistance(), 0.0, TestTimeout::mediumMs());
+}
+
 void MissionControllerTest::_testMissionReposition()
 {
     _initForFirmwareType(MAV_AUTOPILOT_PX4);
@@ -285,9 +590,24 @@ void MissionControllerTest::_testMissionReposition()
     QCOMPARE_FUZZY(item2->editableAlt(), oldAlt2, kAltToleranceMeters);
 }
 
+void MissionControllerTest::_testMissionOffset_data()
+{
+    QTest::addColumn<int>("planFrame");
+    QTest::addColumn<bool>("withTakeoff");
+
+    QTest::newRow("relative plan") << int(QGroundControlQmlGlobal::AltitudeFrameRelative) << false;
+    QTest::newRow("mixed plan") << int(QGroundControlQmlGlobal::AltitudeFrameMixed) << false;
+    // Takeoff is always relative, so it differs from the plan frame here
+    QTest::newRow("absolute plan, relative takeoff") << int(QGroundControlQmlGlobal::AltitudeFrameAbsolute) << true;
+}
+
 void MissionControllerTest::_testMissionOffset()
 {
+    QFETCH(int, planFrame);
+    QFETCH(bool, withTakeoff);
+
     _initForFirmwareType(MAV_AUTOPILOT_PX4);
+    _missionController->setGlobalAltitudeFrame(static_cast<QGroundControlQmlGlobal::AltitudeFrame>(planFrame));
 
     MissionSettingsItem* settingsItem = _missionController->visualItems()->value<MissionSettingsItem*>(0);
     QVERIFY(settingsItem);
@@ -295,29 +615,30 @@ void MissionControllerTest::_testMissionOffset()
     const QGeoCoordinate home = Coord::zurich();
     settingsItem->setCoordinate(home);
 
-    const QGeoCoordinate wp1 = home.atDistanceAndAzimuth(150.0, 15.0);
-    const QGeoCoordinate wp2 = home.atDistanceAndAzimuth(320.0, 120.0);
-    _missionController->insertSimpleMissionItem(wp1, 1);
-    _missionController->insertSimpleMissionItem(wp2, 2);
+    if (withTakeoff) {
+        QVERIFY(_missionController->insertTakeoffItem(home, -1));
+    }
+    _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(150.0, 15.0), -1);
+    _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(320.0, 120.0), -1);
 
-    SimpleMissionItem* item1 = _missionController->visualItems()->value<SimpleMissionItem*>(1);
-    SimpleMissionItem* item2 = _missionController->visualItems()->value<SimpleMissionItem*>(2);
-    QVERIFY(item1);
-    QVERIFY(item2);
+    QList<VisualMissionItem*> items;
+    QList<double> oldAlts;
+    for (int i = 1; i < _missionController->visualItems()->count(); i++) {
+        VisualMissionItem* item = _missionController->visualItems()->value<VisualMissionItem*>(i);
+        QVERIFY(item);
+        items.append(item);
+        oldAlts.append(item->editableAlt());
+    }
+    QCOMPARE(items.count(), withTakeoff ? 3 : 2);
 
     const double oldHomeAlt = settingsItem->editableAlt();
-    const double oldAlt1 = item1->editableAlt();
-    const double oldAlt2 = item2->editableAlt();
 
     _missionController->offsetMission(0.0, 0.0, 12.0, true, true);
-    QVERIFY_TRUE_WAIT(qAbs(settingsItem->editableAlt() - oldHomeAlt) <= kAltToleranceMeters &&
-                          qAbs(item1->editableAlt() - (oldAlt1 + 12.0)) <= kAltToleranceMeters &&
-                          qAbs(item2->editableAlt() - (oldAlt2 + 12.0)) <= kAltToleranceMeters,
-                      TestTimeout::shortMs());
 
     QCOMPARE_FUZZY(settingsItem->editableAlt(), oldHomeAlt, kAltToleranceMeters);
-    QCOMPARE_FUZZY(item1->editableAlt(), oldAlt1 + 12.0, kAltToleranceMeters);
-    QCOMPARE_FUZZY(item2->editableAlt(), oldAlt2 + 12.0, kAltToleranceMeters);
+    for (qsizetype i = 0; i < items.count(); i++) {
+        QCOMPARE_FUZZY(items[i]->editableAlt(), oldAlts[i] + 12.0, kAltToleranceMeters);
+    }
 }
 
 void MissionControllerTest::_testMissionRotate()
@@ -564,6 +885,146 @@ void MissionControllerTest::_testFlightPathSegmentCacheReuse()
     QCOMPARE(wp4->simpleFlightPathSegment()->segmentType(), FlightPathSegment::SegmentTypeLand);
 }
 
+void MissionControllerTest::_testSplitSegmentTracksSegmentRebuild_data()
+{
+    QTest::addColumn<QGroundControlQmlGlobal::AltitudeFrame>("initialFrame");
+    QTest::addColumn<bool>("editPreviousItem");
+    QTest::addColumn<QGroundControlQmlGlobal::AltitudeFrame>("newFrame");
+    QTest::addColumn<int>("newCommand");
+    QTest::addColumn<bool>("segmentRecreated");
+    QTest::addColumn<FlightPathSegment::SegmentType>("recreatedSegmentType");
+
+    const auto relative = QGroundControlQmlGlobal::AltitudeFrameRelative;
+    const auto terrain = QGroundControlQmlGlobal::AltitudeFrameTerrain;
+    const int keepCommand = MAV_CMD_NAV_WAYPOINT;
+
+    // Segment type changes: the segment is deleted and a new one created for the same item pair
+    QTest::newRow("current item to terrain frame")
+        << relative << false << terrain << keepCommand << true << FlightPathSegment::SegmentTypeTerrainFrame;
+    QTest::newRow("current item from terrain frame")
+        << terrain << false << relative << keepCommand << true << FlightPathSegment::SegmentTypeGeneric;
+    QTest::newRow("current item to land command")
+        << relative << false << relative << int(MAV_CMD_NAV_LAND) << true << FlightPathSegment::SegmentTypeLand;
+
+    // Item pair is no longer linked: the segment is deleted with no replacement
+    QTest::newRow("current item to non-coordinate command")
+        << relative << false << relative << int(MAV_CMD_DO_CHANGE_SPEED) << false
+        << FlightPathSegment::SegmentTypeGeneric;
+    QTest::newRow("current item to return to launch")
+        << relative << false << relative << int(MAV_CMD_NAV_RETURN_TO_LAUNCH) << false
+        << FlightPathSegment::SegmentTypeGeneric;
+    QTest::newRow("previous item to land command")
+        << relative << true << relative << int(MAV_CMD_NAV_LAND) << false << FlightPathSegment::SegmentTypeGeneric;
+    QTest::newRow("previous item to non-coordinate command")
+        << relative << true << relative << int(MAV_CMD_DO_CHANGE_SPEED) << false
+        << FlightPathSegment::SegmentTypeGeneric;
+}
+
+void MissionControllerTest::_testSplitSegmentTracksSegmentRebuild()
+{
+    QFETCH(QGroundControlQmlGlobal::AltitudeFrame, initialFrame);
+    QFETCH(bool, editPreviousItem);
+    QFETCH(QGroundControlQmlGlobal::AltitudeFrame, newFrame);
+    QFETCH(int, newCommand);
+    QFETCH(bool, segmentRecreated);
+    QFETCH(FlightPathSegment::SegmentType, recreatedSegmentType);
+
+    // Terrain frame is only selectable in the Plan view on ArduPilot
+    _initForFirmwareType(MAV_AUTOPILOT_ARDUPILOTMEGA);
+
+    MissionSettingsItem* settingsItem = _missionController->visualItems()->value<MissionSettingsItem*>(0);
+    QVERIFY(settingsItem);
+    const QGeoCoordinate home = Coord::zurich();
+    settingsItem->setCoordinate(home);
+    _missionController->setGlobalAltitudeFrame(QGroundControlQmlGlobal::AltitudeFrameMixed);
+
+    // home(0) wp1(1) wp2(2), wp2 is the current item so wp1->wp2 is the split segment
+    SimpleMissionItem* wp1 = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(100, 0), 1, true /* makeCurrentItem */));
+    SimpleMissionItem* wp2 = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(200, 0), 2, true /* makeCurrentItem */));
+    QVERIFY(wp1);
+    QVERIFY(wp2);
+    wp2->setAltitudeFrame(initialFrame);
+
+    const auto splitSegment = [this]() {
+        return _missionController->property("splitSegment").value<FlightPathSegment*>();
+    };
+    QVERIFY_TRUE_WAIT(splitSegment() != nullptr, TestTimeout::mediumMs());
+    QCOMPARE(splitSegment(), wp1->simpleFlightPathSegment());
+
+    QSignalSpy staleSplitSegmentDestroyedSpy(splitSegment(), &QObject::destroyed);
+    QSignalSpy splitSegmentChangedSpy(_missionController, &MissionController::splitSegmentChanged);
+
+    // None of these edits reselect the current item, so only the segment recalc can update splitSegment
+    SimpleMissionItem* editedItem = editPreviousItem ? wp1 : wp2;
+    editedItem->setAltitudeFrame(newFrame);
+    editedItem->setCommand(newCommand);
+    QCOMPARE_TRUE_WAIT(staleSplitSegmentDestroyedSpy.count(), 1, TestTimeout::mediumMs());
+
+    // Identity is compared as quintptr: on regression splitSegment is dangling and
+    // QCOMPARE on QObject* dereferences it when formatting the failure message.
+    if (segmentRecreated) {
+        QVERIFY(wp1->simpleFlightPathSegment());
+        QCOMPARE(quintptr(splitSegment()), quintptr(wp1->simpleFlightPathSegment()));
+        QCOMPARE(wp1->simpleFlightPathSegment()->segmentType(), recreatedSegmentType);
+    } else {
+        QCOMPARE(quintptr(splitSegment()), quintptr(0));
+    }
+    QCOMPARE(splitSegmentChangedSpy.count(), 1);
+}
+
+void MissionControllerTest::_testSplitSegmentWhenCurrentItemGainsCoordinate()
+{
+    _initForFirmwareType(MAV_AUTOPILOT_PX4);
+
+    MissionSettingsItem* settingsItem = _missionController->visualItems()->value<MissionSettingsItem*>(0);
+    QVERIFY(settingsItem);
+    const QGeoCoordinate home = Coord::zurich();
+    settingsItem->setCoordinate(home);
+
+    SimpleMissionItem* wp1 = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(100, 0), 1, true /* makeCurrentItem */));
+    SimpleMissionItem* wp2 = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(200, 0), 2, true /* makeCurrentItem */));
+    QVERIFY(wp1);
+    QVERIFY(wp2);
+
+    const auto splitSegment = [this]() {
+        return _missionController->property("splitSegment").value<FlightPathSegment*>();
+    };
+    QVERIFY_TRUE_WAIT(splitSegment() != nullptr, TestTimeout::mediumMs());
+
+    // Current item loses its coordinate: no split segment
+    wp2->setCommand(MAV_CMD_DO_CHANGE_SPEED);
+    QVERIFY_TRUE_WAIT(splitSegment() == nullptr, TestTimeout::mediumMs());
+
+    // Current item regains a coordinate without being reselected: wp1->wp2 must become the split segment
+    QSignalSpy splitSegmentChangedSpy(_missionController, &MissionController::splitSegmentChanged);
+    wp2->setMapCenterHintForCommandChange(home.atDistanceAndAzimuth(200, 0));
+    wp2->setCommand(MAV_CMD_NAV_WAYPOINT);
+    QVERIFY_TRUE_WAIT(wp1->simpleFlightPathSegment() != nullptr, TestTimeout::mediumMs());
+
+    QCOMPARE(quintptr(splitSegment()), quintptr(wp1->simpleFlightPathSegment()));
+    QCOMPARE(splitSegmentChangedSpy.count(), 1);
+}
+
+void MissionControllerTest::_testSplitSegmentNotOnLegFromHome()
+{
+    _initForFirmwareType(MAV_AUTOPILOT_PX4);
+
+    MissionSettingsItem* settingsItem = _missionController->visualItems()->value<MissionSettingsItem*>(0);
+    QVERIFY(settingsItem);
+    const QGeoCoordinate home = Coord::zurich();
+    settingsItem->setCoordinate(home);
+
+    QVERIFY(_missionController->insertTakeoffItem(home, 1, true /* makeCurrentItem */));
+
+    // A takeoff links home to the first item, but that leg must never offer the split UI
+    QVERIFY_TRUE_WAIT(settingsItem->simpleFlightPathSegment() != nullptr, TestTimeout::mediumMs());
+    QCOMPARE(quintptr(_missionController->property("splitSegment").value<FlightPathSegment*>()), quintptr(0));
+}
+
 void MissionControllerTest::_testInsertComplexItemFromKML()
 {
     _initForFirmwareType(MAV_AUTOPILOT_PX4);
@@ -687,6 +1148,224 @@ void MissionControllerTest::_testInsertNonSurveyComplexItemMixedModeNoCrash()
 
     QCOMPARE(corridorItem->cameraCalc()->distanceMode(), QGroundControlQmlGlobal::AltitudeFrameRelative);
     QCOMPARE(_missionController->visualItems()->count(), 3);
+}
+
+void MissionControllerTest::_testUnitsChangeDoesNotDirtyPlan_data()
+{
+    QTest::addColumn<int>("vehicleType");
+    QTest::addColumn<bool>("landingPattern");
+
+    QTest::newRow("PX4 multirotor") << int(MAV_TYPE_QUADROTOR) << false;
+    QTest::newRow("PX4 fixed wing") << int(MAV_TYPE_FIXED_WING) << true;
+    QTest::newRow("PX4 VTOL") << int(MAV_TYPE_VTOL_TAILSITTER_QUADROTOR) << true;
+}
+
+void MissionControllerTest::_testUnitsChangeDoesNotDirtyPlan()
+{
+    QFETCH(int, vehicleType);
+    QFETCH(bool, landingPattern);
+
+    _initForVehicleType(MAV_AUTOPILOT_PX4, static_cast<MAV_TYPE>(vehicleType));
+
+    const QGeoCoordinate home = Coord::zurich();
+    _missionController->setHomePosition(home);
+
+    QVERIFY(_missionController->insertTakeoffItem(home, 1));
+    SimpleMissionItem* simpleItem = qobject_cast<SimpleMissionItem*>(
+        _missionController->insertSimpleMissionItem(home.atDistanceAndAzimuth(200, 0), -1, false));
+    QVERIFY(simpleItem);
+    QVERIFY(_missionController->insertComplexMissionItem(SurveyComplexItem::canonicalName,
+                                                         home.atDistanceAndAzimuth(400, 0), -1, false));
+    QVERIFY(_missionController->insertComplexMissionItem(CorridorScanComplexItem::canonicalName,
+                                                         home.atDistanceAndAzimuth(600, 0), -1, false));
+    QVERIFY(_missionController->insertComplexMissionItem(StructureScanComplexItem::canonicalName,
+                                                         home.atDistanceAndAzimuth(800, 0), -1, false));
+    VisualMissionItem* const landItem =
+        _missionController->insertLandItem(home.atDistanceAndAzimuth(300, 90), -1, false);
+    QVERIFY(landItem);
+    QCOMPARE(qobject_cast<LandingComplexItem*>(landItem) != nullptr, landingPattern);
+    simpleItem->altitude()->setRawValue(50.0);
+
+    GeoFenceController* const geoFenceController = _masterController->geoFenceController();
+    geoFenceController->addInclusionCircle(home.atDistanceAndAzimuth(500, 315), home.atDistanceAndAzimuth(500, 135));
+    geoFenceController->addInclusionPolygon(home.atDistanceAndAzimuth(800, 315), home.atDistanceAndAzimuth(800, 135));
+    RallyPointController* const rallyPointController = _masterController->rallyPointController();
+    rallyPointController->addPoint(home.atDistanceAndAzimuth(100, 180));
+    QCoreApplication::processEvents();
+
+    _missionController->setDirty(false);
+    geoFenceController->setDirty(false);
+    rallyPointController->setDirty(false);
+    QCoreApplication::processEvents();
+    QVERIFY(!_missionController->dirty());
+    QVERIFY(!geoFenceController->dirty());
+    QVERIFY(!rallyPointController->dirty());
+
+    UnitsSettings* const unitsSettings = SettingsManager::instance()->unitsSettings();
+    const QList<Fact*> unitsFacts = {
+        unitsSettings->horizontalDistanceUnits(),
+        unitsSettings->verticalDistanceUnits(),
+        unitsSettings->areaUnits(),
+        unitsSettings->speedUnits(),
+    };
+    QVariantList savedUnits;
+    for (const Fact* fact : unitsFacts) {
+        savedUnits.append(fact->rawValue());
+    }
+    const auto restoreUnits = qScopeGuard([&unitsFacts, &savedUnits] {
+        for (qsizetype i = 0; i < unitsFacts.count(); i++) {
+            unitsFacts[i]->setRawValue(savedUnits[i]);
+        }
+    });
+
+    const bool toFeet =
+        unitsSettings->horizontalDistanceUnits()->rawValue().toUInt() != UnitsSettings::HorizontalDistanceUnitsFeet;
+    unitsSettings->horizontalDistanceUnits()->setRawValue(toFeet ? UnitsSettings::HorizontalDistanceUnitsFeet
+                                                                 : UnitsSettings::HorizontalDistanceUnitsMeters);
+    unitsSettings->verticalDistanceUnits()->setRawValue(toFeet ? UnitsSettings::VerticalDistanceUnitsFeet
+                                                               : UnitsSettings::VerticalDistanceUnitsMeters);
+    unitsSettings->areaUnits()->setRawValue(toFeet ? UnitsSettings::AreaUnitsSquareFeet
+                                                   : UnitsSettings::AreaUnitsSquareMeters);
+    unitsSettings->speedUnits()->setRawValue(toFeet ? UnitsSettings::SpeedUnitsFeetPerSecond
+                                                    : UnitsSettings::SpeedUnitsMetersPerSecond);
+    QCoreApplication::processEvents();
+
+    QCOMPARE_FUZZY(simpleItem->altitude()->cookedValue().toDouble(), toFeet ? 164.042 : 50.0, 1e-3);
+    QVERIFY(!_missionController->dirty());
+    QVERIFY(!geoFenceController->dirty());
+    QVERIFY(!rallyPointController->dirty());
+}
+
+void MissionControllerTest::_testApplyDefaultMissionAltitudeOfferedOnlyForExistingItems_data()
+{
+    QTest::addColumn<bool>("mixedFrame");
+    QTest::addColumn<bool>("itemBeforeChange");
+    QTest::addColumn<QString>("followUp");
+    QTest::addColumn<bool>("expectedAvailable");
+
+    QTest::newRow("empty plan") << false << false << "none" << false;
+    QTest::newRow("empty plan, item added after change") << false << false << "addItem" << false;
+    QTest::newRow("existing items") << false << true << "none" << true;
+    QTest::newRow("existing items, item added after change") << false << true << "addItem" << true;
+    QTest::newRow("applied") << false << true << "apply" << false;
+    QTest::newRow("last item removed") << false << true << "removeItem" << false;
+    QTest::newRow("plan cleared") << false << true << "removeAll" << false;
+    QTest::newRow("mixed altitude frame") << true << true << "none" << false;
+    QTest::newRow("switched to mixed altitude frame") << false << true << "switchToMixed" << false;
+}
+
+void MissionControllerTest::_testApplyDefaultMissionAltitudeOfferedOnlyForExistingItems()
+{
+    QFETCH(bool, mixedFrame);
+    QFETCH(bool, itemBeforeChange);
+    QFETCH(QString, followUp);
+    QFETCH(bool, expectedAvailable);
+
+    _initForFirmwareType(MAV_AUTOPILOT_PX4);
+    if (mixedFrame) {
+        _missionController->setGlobalAltitudeFrame(QGroundControlQmlGlobal::AltitudeFrameMixed);
+    }
+
+    const QGeoCoordinate coord = Coord::zurich();
+    if (itemBeforeChange) {
+        QVERIFY(_missionController->insertSimpleMissionItem(coord, 1, false));
+    }
+    QVERIFY(!_missionController->applyDefaultMissionAltitudeAvailable());
+
+    Fact* const defaultAltFact = SettingsManager::instance()->appSettings()->defaultMissionItemAltitude();
+    const QVariant savedDefaultAlt = defaultAltFact->rawValue();
+    const auto restoreDefaultAlt =
+        qScopeGuard([defaultAltFact, savedDefaultAlt] { defaultAltFact->setRawValue(savedDefaultAlt); });
+    defaultAltFact->setRawValue(savedDefaultAlt.toDouble() + 10.0);
+
+    if (followUp == QStringLiteral("addItem")) {
+        QVERIFY(_missionController->insertSimpleMissionItem(coord.atDistanceAndAzimuth(100, 0), -1, false));
+    } else if (followUp == QStringLiteral("apply")) {
+        _missionController->applyDefaultMissionAltitude();
+    } else if (followUp == QStringLiteral("removeItem")) {
+        _missionController->removeVisualItem(1);
+    } else if (followUp == QStringLiteral("removeAll")) {
+        _missionController->removeAll();
+    } else if (followUp == QStringLiteral("switchToMixed")) {
+        _missionController->setGlobalAltitudeFrame(QGroundControlQmlGlobal::AltitudeFrameMixed);
+    }
+
+    QCOMPARE(_missionController->applyDefaultMissionAltitudeAvailable(), expectedAvailable);
+}
+
+void MissionControllerTest::_testApplyDefaultMissionAltitudeSkipsItemsInOtherFrames_data()
+{
+    QTest::addColumn<QString>("itemType");
+    QTest::addColumn<int>("planFrame");
+    QTest::addColumn<bool>("itemAbsolute");
+    QTest::addColumn<bool>("expectUpdated");
+
+    const int relative = QGroundControlQmlGlobal::AltitudeFrameRelative;
+    const int absolute = QGroundControlQmlGlobal::AltitudeFrameAbsolute;
+
+    // Takeoff and structure scan altitudes are always relative
+    QTest::newRow("takeoff, relative plan") << "takeoff" << relative << false << true;
+    QTest::newRow("takeoff, absolute plan") << "takeoff" << absolute << false << false;
+    QTest::newRow("structure scan, relative plan") << "structureScan" << relative << false << true;
+    QTest::newRow("structure scan, absolute plan") << "structureScan" << absolute << false << false;
+    QTest::newRow("landing pattern, relative plan") << "landing" << relative << false << true;
+    QTest::newRow("landing pattern absolute, relative plan") << "landing" << relative << true << false;
+    QTest::newRow("survey, relative plan") << "survey" << relative << false << true;
+    QTest::newRow("survey absolute, relative plan") << "survey" << relative << true << false;
+}
+
+void MissionControllerTest::_testApplyDefaultMissionAltitudeSkipsItemsInOtherFrames()
+{
+    QFETCH(QString, itemType);
+    QFETCH(int, planFrame);
+    QFETCH(bool, itemAbsolute);
+    QFETCH(bool, expectUpdated);
+
+    _initForVehicleType(MAV_AUTOPILOT_PX4, MAV_TYPE_FIXED_WING);
+    _missionController->setGlobalAltitudeFrame(static_cast<QGroundControlQmlGlobal::AltitudeFrame>(planFrame));
+
+    const QGeoCoordinate home = Coord::zurich();
+    _missionController->setHomePosition(home);
+    const QGeoCoordinate itemCoord = home.atDistanceAndAzimuth(300, 0);
+
+    Fact* altFact = nullptr;
+    if (itemType == QStringLiteral("takeoff")) {
+        auto* takeoffItem = qobject_cast<TakeoffMissionItem*>(_missionController->insertTakeoffItem(home, 1, false));
+        QVERIFY(takeoffItem);
+        QCOMPARE(takeoffItem->altitudeFrame(), QGroundControlQmlGlobal::AltitudeFrameRelative);
+        altFact = takeoffItem->altitude();
+    } else if (itemType == QStringLiteral("structureScan")) {
+        auto* structureItem = qobject_cast<StructureScanComplexItem*>(_missionController->insertComplexMissionItem(
+            StructureScanComplexItem::canonicalName, itemCoord, -1, false));
+        QVERIFY(structureItem);
+        altFact = structureItem->entranceAlt();
+    } else if (itemType == QStringLiteral("landing")) {
+        auto* landingItem = qobject_cast<LandingComplexItem*>(_missionController->insertLandItem(itemCoord, -1, false));
+        QVERIFY(landingItem);
+        landingItem->setAltitudesAreRelative(!itemAbsolute);
+        altFact = landingItem->finalApproachAltitude();
+    } else if (itemType == QStringLiteral("survey")) {
+        auto* surveyItem = qobject_cast<SurveyComplexItem*>(
+            _missionController->insertComplexMissionItem(SurveyComplexItem::canonicalName, itemCoord, -1, false));
+        QVERIFY(surveyItem);
+        if (itemAbsolute) {
+            surveyItem->cameraCalc()->setDistanceMode(QGroundControlQmlGlobal::AltitudeFrameAbsolute);
+        }
+        altFact = surveyItem->cameraCalc()->distanceToSurface();
+    }
+    QVERIFY(altFact);
+
+    Fact* const defaultAltFact = SettingsManager::instance()->appSettings()->defaultMissionItemAltitude();
+    const QVariant savedDefaultAlt = defaultAltFact->rawValue();
+    const auto restoreDefaultAlt =
+        qScopeGuard([defaultAltFact, savedDefaultAlt] { defaultAltFact->setRawValue(savedDefaultAlt); });
+
+    const double originalAlt = altFact->rawValue().toDouble();
+    const double newDefaultAlt = originalAlt + 37.0;
+    defaultAltFact->setRawValue(newDefaultAlt);
+    _missionController->applyDefaultMissionAltitude();
+
+    QCOMPARE(altFact->rawValue().toDouble(), expectUpdated ? newDefaultAlt : originalAlt);
 }
 
 #include "UnitTest.h"

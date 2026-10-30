@@ -3,6 +3,7 @@
 #include "FirmwarePlugin.h"
 #include "MAVLinkEnums.h"
 #include "MAVLinkMessageType.h"
+#include "VehicleTypes.h"
 
 #include <QtCore/QObject>
 #include <QtCore/QString>
@@ -25,9 +26,11 @@ public:
 
     void request();
 
+    const FlightModeList& modeList() const { return _modeList; }
+
     void availableModesMonitorReceived(uint8_t seq);
 
-    void gotMessage(MAV_RESULT result, const mavlink_message_t &message);
+    void gotMessage(MAV_RESULT result, VehicleTypes::RequestMessageResultHandlerFailureCode_t failureCode, const mavlink_message_t &message);
 
 signals:
     void modesUpdated();
@@ -36,6 +39,7 @@ signals:
 private:
 
     void requestMode(int modeIndex);
+    void startRequest();
     void ensureUniqueModeNames();
 
     Vehicle*const _vehicle;
@@ -44,6 +48,10 @@ private:
     bool _wantReset{false};
 
     int _lastSeq{-1};
+    uint8_t _requestSeq{0};
+    int _sequenceRestartCount{0};
+
+    static constexpr int kMaxSequenceRestarts = 3;
 
     FlightModeList _modeList;
 };

@@ -12,12 +12,12 @@ import QtPositioning
 
 import QGroundControl
 import QGroundControl.Controls
+import QGroundControl.FlightMap
 import QGroundControl.GeoMap
 
 /// GeoMap-engine drop-in for FlyViewMap: hosts a FlyViewGeoMap and implements
 /// the mapControl contract the Fly View overlays consume (pipState,
-/// isSatelliteMap, toCoordinate/fromCoordinate, zoomLevel, ...). Interactive
-/// map editing is 2D-only; 3D is view-only (see issue #14901).
+/// isSatelliteMap, toCoordinate/fromCoordinate, zoomLevel, ...).
 Item {
     id: root
 
@@ -27,80 +27,67 @@ Item {
     property var rightPanelWidth
     property var planMasterController
     property bool pipMode: false // true: map is shown in a small pip mode
-    property var toolInsets // Insets for the center viewport area
+    property rect viewportRect: Qt.rect(0, 0, width, height)  // Map area the vehicle is kept within
+    property var occluders: []                               // Rects within the viewport covered by UI
+    property real chromeTopMargin: 0     // Map controls on the right edge start below this
+    property real chromeBottomMargin: 0  // Map overlays on the bottom left stay above this
     property string mapName
 
-    // Writable center (contract parity with FlyViewMap): assignments recentre
-    // the camera; the camera Connections below keeps it tracking afterwards
-    property var center
-    readonly property real zoomLevel: {
-        // Viewport/FOV referenced so the invokable re-evaluates on resize
-        geoMapControl.camera.viewportSize
-        geoMapControl.camera.verticalFieldOfView
-        return geoMapControl.camera.zoomLevelForDistance(geoMapControl.camera.distance)
-    }
-    readonly property bool isSatelliteMap: _mapTypeSetting.indexOf("Satellite") > -1 || _mapTypeSetting.indexOf("Hybrid") > -1
+    // The mapControl contract (center, zoomLevel, ...) is implemented by the map itself, see GeoMapView
+    property alias center: geoMapControl.center
+    property alias zoomLevel: geoMapControl.zoomLevel
+    property alias isSatelliteMap: geoMapControl.isSatelliteMap
     property alias pinchZoomDisabledByVirtualJoysticks: geoMapControl.pinchZoomDisabledByVirtualJoysticks
 
     // Escape hatch for GeoMap-specific chrome/controls
     readonly property var geoMap: geoMapControl
 
-    // Host-provided offset from the map top to where the toolInsets frame
-    // starts (the widget layer sits below the toolbar)
-    property real toolInsetsTopOffset: 0
-
-    readonly property string _mapTypeSetting: QGroundControl.settingsManager.flightMapSettings.mapType.rawValue
-
     // PiP analog of FlyViewMap._adjustMapZoomForPipMode: pull the camera back
-    // 3 zoom levels in the small window for situational context, restore the
-    // full-view distance on swap back. PiP is also too small for a useful 3D
-    // view, so force 2D and restore the previous camera mode with it.
-    property real _fullViewDistance: NaN
+    // 3 zoom levels in the small window for situational context; the swap-back
+    // re-applies the shared saved zoom. PiP is also too small for a useful
+    // 3D view, so force 2D and restore the previous camera mode with it.
     property int _fullViewCameraMode: GeoMapCamera.Mode2D
 
     onPipModeChanged: {
         const camera = geoMapControl.camera
+        // Pinned for the zoom change below, which must not be saved as the shared zoom, whichever
+        // of this handler and the sharedZoom binding runs first
+        geoMapControl.sharedZoom = !pipMode
         if (pipMode) {
-            _fullViewDistance = camera.distance
             _fullViewCameraMode = camera.mode
             camera.mode = GeoMapCamera.Mode2D
             camera.distance = camera.distanceForZoomLevel(camera.zoomLevelForDistance(camera.distance) - 3)
-        } else if (!isNaN(_fullViewDistance)) {
+        } else {
             camera.mode = _fullViewCameraMode
-            camera.distance = _fullViewDistance
-            _fullViewDistance = NaN
+        }
+        geoMapControl.sharedZoom = Qt.binding(() => !root.pipMode)
+    }
+
+    // MapFitFunctions contract (FlightMap.setVisibleRegion parity)
+    function setVisibleRegion(region) {
+        geoMapControl.setVisibleRegion(region)
+        // PiP zoom is otherwise never shared: save the fit so the swap back keeps it (FlyViewMap parity)
+        if (pipMode && visible) {
+            const camera = geoMapControl.camera
+            QGroundControl.flightMapZoom = camera.zoomLevelForDistance(camera.distance)
         }
     }
 
-    // Breaks the center <-> camera.center cycle: camera moves echo into
-    // center via the Connections below and must not be written back
-    property bool _echoingCameraCenter: false
-
-    onCenterChanged: {
-        if (_echoingCameraCenter || !center || !center.isValid) {
-            return
-        }
-        geoMapControl.camera.center = center
-    }
-
-    // Screen point -> coordinate of the rendered terrain surface under it
-    // (clipToViewPort accepted for signature parity, screen points are
-    // always inside the viewport for the fly view use cases)
     function toCoordinate(point, clipToViewPort) {
-        return geoMapControl.surfaceCoordinateAt(point)
+        return geoMapControl.toCoordinate(point, clipToViewPort)
     }
 
-    // Geographic coordinate -> screen point; invalid/behind-camera projects
-    // to an off-screen point so distance math degrades instead of throwing
     function fromCoordinate(coordinate, clipToViewPort) {
-        const screenPos = geoMapControl.scene.screenPositionFor(coordinate)
-        return (screenPos === undefined) ? Qt.point(-1, -1) : screenPos
+        return geoMapControl.fromCoordinate(coordinate, clipToViewPort)
     }
 
     FlyViewGeoMap {
         id: geoMapControl
         anchors.fill: parent
+        followViewportRect: root.viewportRect
+        followOccluders: root.occluders
 
+        sharedZoom: !root.pipMode
         // The PiP window is too small for free camera panning to be useful
         keepVehicleCentered: root.pipMode || QGroundControl.settingsManager.flyViewSettings.keepMapCenteredOnVehicle.rawValue
 
@@ -145,10 +132,8 @@ Item {
         anchors.fill: parent
         geoMap: geoMapControl
         visible: !root.pipMode
-        // Right edge below the instrument/photo-video panel
-        buttonsTopMargin: root.toolInsetsTopOffset
-                          + (root.toolInsets ? root.toolInsets.topEdgeRightInset : 0)
-        overlayBottomMargin: (root.toolInsets ? root.toolInsets.bottomEdgeLeftInset : 0) + ScreenTools.defaultFontPixelWidth / 2
+        buttonsTopMargin: root.chromeTopMargin
+        overlayBottomMargin: root.chromeBottomMargin
     }
 
     PipState {
@@ -157,19 +142,23 @@ Item {
         isDark: _isFullWindowItemDark
     }
 
-    Connections {
-        target: geoMapControl.camera
-
-        function onCenterChanged() {
-            root._echoingCameraCenter = true
-            root.center = geoMapControl.camera.center
-            root._echoingCameraCenter = false
-        }
+    MapFitFunctions {
+        id: mapFitFunctions
+        map: root
+        usePlannedHomePosition: false
+        planMasterController: root.planMasterController
     }
 
-    Component.onCompleted: {
-        _echoingCameraCenter = true
-        center = geoMapControl.camera.center
-        _echoingCameraCenter = false
+    // Zoom to a mission downloaded from the vehicle (FlyViewMap parity)
+    Connections {
+        target: root.planMasterController ? root.planMasterController.missionController : null
+
+        function onNewItemsFromVehicle() {
+            const visualItems = root.planMasterController.missionController.visualItems
+            if (visualItems && visualItems.count !== 1) {
+                mapFitFunctions.fitMapViewportToMissionItems()
+                geoMapControl.positionTracker.firstVehiclePositionReceived = true
+            }
+        }
     }
 }

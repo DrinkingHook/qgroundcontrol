@@ -45,21 +45,6 @@ ToolIndicatorPage {
             }
 
             SubMenuButton {
-                objectName: "toolbar_viewGeoTest"
-                implicitHeight: root._toolButtonHeight
-                Layout.fillWidth: true
-                text: "GeoMap Test"   // debug-only developer tool: not translated
-                imageResource: "/InstrumentValueIcons/globe.svg"
-                visible: ScreenTools.isDebug
-                onClicked: {
-                    if (mainWindow.allowViewSwitch()) {
-                        mainWindow.closeIndicatorDrawer()
-                        mainWindow.showGeoTestView()
-                    }
-                }
-            }
-
-            SubMenuButton {
                 objectName: "toolbar_viewAnalyze"
                 implicitHeight: root._toolButtonHeight
                 Layout.fillWidth: true
@@ -128,6 +113,20 @@ ToolIndicatorPage {
                 Layout.fillWidth: true
                 Layout.columnSpan: 2
                 spacing: 0
+
+                QGCButton {
+                    objectName: "toolbar_updateButton"
+                    small: true
+                    Layout.alignment: Qt.AlignHCenter
+                    Layout.bottomMargin: ScreenTools.defaultFontPixelHeight / 2
+                    text: qsTr("Update")
+                    primary: true
+                    visible: QGroundControl.newStableVersion !== ""
+                    onClicked: {
+                        mainWindow.closeIndicatorDrawer()
+                        Qt.openUrlExternally(QGroundControl.corePlugin.stableDownloadUrl)
+                    }
+                }
 
                 QGCLabel {
                     id: versionLabel

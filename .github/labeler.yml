@@ -7,7 +7,7 @@ Docs:
 
 github_actions:
   - changed-files:
-      - any-glob-to-any-file: '.github/**'
+      - any-glob-to-any-file: ['.github/**', 'tools/ci/**', 'tools/tests/ci/**']
 
 "Platform: Android":
   - changed-files:
@@ -25,24 +25,24 @@ github_actions:
       - any-glob-to-any-file:
           - 'deploy/linux/**'
           - 'deploy/docker/**'
-          - 'tools/setup/*debian*'
-          - 'tools/setup/*linux*'
+          - 'tools/setup/install_dependencies/_debian.py'
+          - 'tools/setup/install_dependencies/_linux.py'
 
 "Platform: Windows":
   - changed-files:
       - any-glob-to-any-file:
           - 'deploy/windows/**'
-          - 'tools/setup/*windows*'
+          - 'tools/setup/install_dependencies/_windows.py'
 
 "Platform: macOS":
   - changed-files:
       - any-glob-to-any-file:
           - 'deploy/macos/**'
-          - 'tools/setup/*macos*'
+          - 'tools/setup/install_dependencies/_macos.py'
 
 Tests:
   - changed-files:
-      - any-glob-to-any-file: 'test/**'
+      - any-glob-to-any-file: ['test/**', 'tools/tests/**']
 
 CMake:
   - changed-files:

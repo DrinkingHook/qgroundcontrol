@@ -18,7 +18,7 @@ Item {
 
     property real   _centerXY:              width / 2
     property bool   _processTouchPoints:    false
-    property color  _fgColor:               QGroundControl.globalPalette.text
+    property color  _fgColor:               QGroundControl.globalPalette.textPrimary
     property color  _bgColor:               QGroundControl.globalPalette.window
     property real   _hatWidth:              ScreenTools.defaultFontPixelHeight
     property real   _hatWidthHalf:          _hatWidth / 2
@@ -205,7 +205,7 @@ Item {
         sourceSize.height:          height
         mipmap:                     true
         fillMode:                   Image.PreserveAspectFit
-        source:                     "/res/chevron-up.svg"
+        source:                     "/res/chevron-double-up.svg"
         anchors.top:                parent.top
         anchors.topMargin:          ScreenTools.defaultFontPixelWidth
         anchors.horizontalCenter:   parent.horizontalCenter
@@ -219,7 +219,7 @@ Item {
         sourceSize.height:          height
         mipmap:                     true
         fillMode:                   Image.PreserveAspectFit
-        source:                     "/res/chevron-down.svg"
+        source:                     "/res/chevron-double-down.svg"
         anchors.bottom:             parent.bottom
         anchors.bottomMargin:       ScreenTools.defaultFontPixelWidth
         anchors.horizontalCenter:   parent.horizontalCenter

@@ -2,13 +2,28 @@
 
 QGC has a standard set of fonts and color palette which should be used by all user interface.
 
-```
+```qml
 import QGroundControl.Controls
 ```
 
 ## QGCPalette
 
 This item exposes the QGC color palette. There are two variants of this palette: light and dark. The light palette is meant for outdoor use and the dark palette is for indoor. Normally you should never specify a color directly for UI, you should always use one from the palette. If you don't follow this rule, the user interface you create will not be capable of changing from a light/dark style.
+
+The core roles are layered so nested containers step up in brightness with a thin border around each level:
+
+| Role | Use |
+| --- | --- |
+| `window` | Page background |
+| `windowPanel` | First level container such as a sidebar or group box |
+| `windowCard` | Container nested inside a panel, and button backgrounds |
+| `windowInset` | Input wells such as text fields and combo boxes |
+| `borderSubtle` | One pixel border around every container level, and dividers |
+| `textPrimary` | Values and main text |
+| `textSecondary` | Captions, descriptions, units and other supporting text |
+| `accent` | Selection border, focus border, primary button fill |
+| `accentSubtle` | Fill for a selected or checked item, paired with an `accent` border |
+| `accentText` | Text drawn on an `accent` fill |
 
 ## QGCMapPalette
 

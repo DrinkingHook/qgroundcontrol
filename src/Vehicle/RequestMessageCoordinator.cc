@@ -1,8 +1,9 @@
 #include "RequestMessageCoordinator.h"
 
-#include "MAVLinkLib.h"
-#include "MavCommandQueue.h"
 #include "AppMessages.h"
+#include "MAVLinkLib.h"
+#include "MAVLinkMessageInfo.h"
+#include "MavCommandQueue.h"
 #include "QGCLoggingCategory.h"
 #include "Vehicle.h"
 
@@ -33,9 +34,43 @@ void RequestMessageCoordinator::stop()
     _queueMap.clear();
 }
 
+void RequestMessageCoordinator::_noOpResultHandler(void*, MAV_RESULT, RequestMessageResultHandlerFailureCode_t, const mavlink_message_t&)
+{
+}
+
+void RequestMessageCoordinator::cancelRequests(void* resultHandlerData)
+{
+    // Repoint outstanding requests (active or queued) owned by resultHandlerData to the no-op
+    // handler rather than deleting them: an active request may still have a pending command in
+    // MavCommandQueue that references its RequestMessageInfo_t, so the info must stay alive and
+    // be cleaned up through the normal ack/timeout path — just without calling back into the
+    // now-dead context.
+    const auto repoint = [resultHandlerData](RequestMessageInfo_t* info) {
+        if (info->resultHandlerData == resultHandlerData) {
+            info->resultHandler     = &_noOpResultHandler;
+            info->resultHandlerData = nullptr;
+        }
+    };
+    for (auto& msgMap : _infoMap) {
+        for (RequestMessageInfo_t* info : msgMap) {
+            repoint(info);
+        }
+    }
+    for (auto& requestQueue : _queueMap) {
+        for (RequestMessageInfo_t* info : requestQueue) {
+            repoint(info);
+        }
+    }
+}
+
+bool RequestMessageCoordinator::hasPendingRequests(int compId) const
+{
+    return !_infoMap.value(compId).isEmpty() || !_queueMap.value(compId).isEmpty();
+}
+
 bool RequestMessageCoordinator::_duplicate(int compId, int msgId) const
 {
-    const mavlink_message_info_t* info = mavlink_get_message_info_by_id(msgId);
+    const mavlink_message_info_t* info = MAVLinkMessageInfo::byId(msgId);
     const QString msgName = info ? QString(info->name) : QString::number(msgId);
 
     if (_infoMap.contains(compId) && _infoMap[compId].contains(msgId)) {
@@ -58,7 +93,7 @@ bool RequestMessageCoordinator::_duplicate(int compId, int msgId) const
 void RequestMessageCoordinator::_removeInfo(int compId, int msgId)
 {
     if (_infoMap.contains(compId) && _infoMap[compId].contains(msgId)) {
-        const mavlink_message_info_t* info = mavlink_get_message_info_by_id(msgId);
+        const mavlink_message_info_t* info = MAVLinkMessageInfo::byId(msgId);
         const QString msgName = info ? QString(info->name) : QString::number(msgId);
 
         delete _infoMap[compId][msgId];
@@ -80,7 +115,7 @@ void RequestMessageCoordinator::_removeInfo(int compId, int msgId)
 
 void RequestMessageCoordinator::_sendNow(RequestMessageInfo_t* info)
 {
-    const mavlink_message_info_t* msgInfo = mavlink_get_message_info_by_id(info->msgId);
+    const mavlink_message_info_t* msgInfo = MAVLinkMessageInfo::byId(info->msgId);
     const QString msgName = msgInfo ? QString(msgInfo->name) : QString::number(info->msgId);
 
     _infoMap[info->compId][info->msgId] = info;
@@ -130,7 +165,7 @@ void RequestMessageCoordinator::_sendNextFromQueue(int compId)
     }
 
     RequestMessageInfo_t* info = _queueMap[compId].takeFirst();
-    const mavlink_message_info_t* msgInfo = mavlink_get_message_info_by_id(info->msgId);
+    const mavlink_message_info_t* msgInfo = MAVLinkMessageInfo::byId(info->msgId);
     const QString msgName = msgInfo ? QString(msgInfo->name) : QString::number(info->msgId);
     const int remainingQueue = _queueMap[compId].count();
     qCDebug(RequestMessageCoordinatorLog)
@@ -154,10 +189,23 @@ void RequestMessageCoordinator::handleReceivedMessage(const mavlink_message_t& m
         auto resultHandler      = pInfo->resultHandler;
         auto resultHandlerData  = pInfo->resultHandlerData;
 
+        // A duplicate of the previous mode (e.g. from a second link) must not satisfy this request.
+        // pInfo->param1 is REQUEST_MESSAGE param2 (mode index); 0 requests all modes, so anything matches.
+        if (message.msgid == MAVLINK_MSG_ID_AVAILABLE_MODES) {
+            const uint8_t requestedModeIndex = static_cast<uint8_t>(pInfo->param1);
+            const uint8_t receivedModeIndex = mavlink_msg_available_modes_get_mode_index(&message);
+            if (requestedModeIndex != 0 && receivedModeIndex != requestedModeIndex) {
+                qCDebug(RequestMessageCoordinatorLog)
+                    << "ignoring AVAILABLE_MODES for other mode - received:" << receivedModeIndex
+                    << "requested:" << requestedModeIndex;
+                return;
+            }
+        }
+
         pInfo->messageReceived = true;
         pInfo->message = message;
 
-        const mavlink_message_info_t* info = mavlink_get_message_info_by_id(message.msgid);
+        const mavlink_message_info_t* info = MAVLinkMessageInfo::byId(message.msgid);
         QString msgName = info ? QString(info->name) : QString::number(message.msgid);
         const int activeCount = _infoMap.contains(message.compid) ? _infoMap[message.compid].count() : 0;
         const int queueDepth  = _queueMap.contains(message.compid) ? _queueMap[message.compid].count() : 0;
@@ -185,11 +233,10 @@ void RequestMessageCoordinator::handleReceivedMessage(const mavlink_message_t& m
     void*                       timedOutHandlerData   = nullptr;
     for (auto& compIdEntry : _infoMap) {
         for (auto info : compIdEntry) {
-            // Unit-test environments can have enough scheduling jitter that a 50ms
-            // response deadline causes false request-message timeouts.
+            // Shorter timeout during unit tests keeps failure-path tests fast.
             const int messageWaitTimeoutMs = QGC::runningUnitTests() ? 500 : 1000;
             if (info->messageWaitElapsedTimer.isValid() && info->messageWaitElapsedTimer.elapsed() > messageWaitTimeoutMs) {
-                const mavlink_message_info_t* msgInfo = mavlink_get_message_info_by_id(info->msgId);
+                const mavlink_message_info_t* msgInfo = MAVLinkMessageInfo::byId(info->msgId);
                 QString msgName = msgInfo ? msgInfo->name : QString::number(info->msgId);
                 const int queueDepth = _queueMap.contains(info->compId) ? _queueMap[info->compId].count() : 0;
                 qCDebug(RequestMessageCoordinatorLog)
@@ -235,7 +282,7 @@ void RequestMessageCoordinator::_cmdResultHandler(void* resultHandlerData_, [[ma
     auto* coordinator = info->coordinator;
 
     info->commandAckReceived = true;
-    const mavlink_message_info_t* msgInfo = mavlink_get_message_info_by_id(info->msgId);
+    const mavlink_message_info_t* msgInfo = MAVLinkMessageInfo::byId(info->msgId);
     const QString msgName = msgInfo ? QString(msgInfo->name) : QString::number(info->msgId);
     qCDebug(RequestMessageCoordinatorLog)
             << "ack for requestMessage compId:msgId"
@@ -280,7 +327,7 @@ void RequestMessageCoordinator::_cmdResultHandler(void* resultHandlerData_, [[ma
 
 void RequestMessageCoordinator::requestMessage(RequestMessageResultHandler resultHandler, void* resultHandlerData, int compId, int messageId, float param1, float param2, float param3, float param4, float param5)
 {
-    const mavlink_message_info_t* msgInfo = mavlink_get_message_info_by_id(messageId);
+    const mavlink_message_info_t* msgInfo = MAVLinkMessageInfo::byId(messageId);
     const QString msgName = msgInfo ? QString(msgInfo->name) : QString::number(messageId);
     const int activeCount = _infoMap.contains(compId) ? _infoMap[compId].count() : 0;
     const int queueDepth  = _queueMap.contains(compId) ? _queueMap[compId].count() : 0;

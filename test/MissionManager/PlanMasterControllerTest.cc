@@ -1,22 +1,34 @@
 #include "PlanMasterControllerTest.h"
 
+#include <QtCore/QDateTime>
+#include <QtCore/QDir>
+#include <QtCore/QFile>
+#include <QtCore/QJsonDocument>
+#include <QtCore/QJsonObject>
+#include <QtCore/QRegularExpression>
+#include <QtCore/QTemporaryDir>
+#include <QtTest/QSignalSpy>
+
 #include "AppSettings.h"
-#include "SurveyPlanCreator.h"
+#include "GeoFenceController.h"
+#include "MissionController.h"
 #include "MissionManager.h"
 #include "MultiSignalSpy.h"
 #include "MultiVehicleManager.h"
 #include "PlanMasterController.h"
+#include "QGCMapCircle.h"
+#include "QGCMapPolygon.h"
+#include "QGroundControlQmlGlobal.h"
 #include "QmlObjectListModel.h"
+#include "RallyPoint.h"
+#include "RallyPointController.h"
+#include "RallyPointManager.h"
 #include "SettingsManager.h"
+#include "SimpleMissionItem.h"
+#include "SurveyPlanCreator.h"
 #include "TakeoffMissionItem.h"
 #include "Vehicle.h"
-
-#include <QtCore/QDateTime>
-#include <QtCore/QDir>
-#include <QtCore/QFile>
-#include <QtCore/QRegularExpression>
-#include <QtCore/QTemporaryDir>
-#include <QtTest/QSignalSpy>
+#include "VisualMissionItem.h"
 
 void PlanMasterControllerTest::init()
 {
@@ -41,14 +53,56 @@ void PlanMasterControllerTest::_testMissionPlannerFileLoad()
     QCOMPARE(_masterController->missionController()->visualItems()->count(), 6);
 }
 
+void PlanMasterControllerTest::_testManualTestPlansLoad_data()
+{
+    QTest::addColumn<QString>("planPath");
+
+    const QDir plansDir(QStringLiteral(":/unittest/manualTestPlans"));
+    const QStringList planFiles = plansDir.entryList({QStringLiteral("*.plan")}, QDir::Files);
+    QVERIFY(!planFiles.isEmpty());
+    for (const QString& planFile : planFiles) {
+        QTest::newRow(qPrintable(planFile)) << plansDir.filePath(planFile);
+    }
+}
+
+// test/plans are hand-loaded for manual testing, so they must stay loadable
+void PlanMasterControllerTest::_testManualTestPlansLoad()
+{
+    QFETCH(QString, planPath);
+
+    _masterController->loadFromFile(planPath);
+
+    QCOMPARE(_masterController->currentPlanFile(), planPath);
+    QVERIFY(_masterController->missionController()->visualItems()->count() > 1);
+}
+
+void PlanMasterControllerTest::_testTakeoffTextFileLoad_data()
+{
+    QTest::addColumn<int>("firmwareClass");
+    QTest::addColumn<int>("vehicleClass");
+    QTest::addColumn<int>("takeoffCommand");
+
+    QTest::newRow("ArduPilot takeoff")
+        << int(QGCMAVLink::FirmwareClassArduPilot) << int(QGCMAVLink::VehicleClassMultiRotor) << int(MAV_CMD_NAV_TAKEOFF);
+    QTest::newRow("PX4 VTOL multicopter takeoff")
+        << int(QGCMAVLink::FirmwareClassPX4) << int(QGCMAVLink::VehicleClassVTOL) << int(MAV_CMD_NAV_TAKEOFF);
+    QTest::newRow("PX4 VTOL takeoff")
+        << int(QGCMAVLink::FirmwareClassPX4) << int(QGCMAVLink::VehicleClassVTOL) << int(MAV_CMD_NAV_VTOL_TAKEOFF);
+}
+
 void PlanMasterControllerTest::_testTakeoffTextFileLoad()
 {
+    QFETCH(int, firmwareClass);
+    QFETCH(int, vehicleClass);
+    QFETCH(int, takeoffCommand);
+
     // Plain-text mission file with home position, takeoff and one waypoint (#13167)
-    static const char* kTakeoffMission =
+    const QByteArray takeoffMission = QByteArray(
         "QGC WPL 110\r\n"
         "0\t1\t0\t16\t0\t0\t0\t0\t34.577822\t-112.469101\t584.380005\t1\r\n"
-        "1\t0\t3\t22\t20.000000\t0.000000\t0.000000\t0.000000\t0.000000\t0.000000\t30.000000\t1\r\n"
-        "2\t0\t3\t16\t0.000000\t0.000000\t0.000000\t0.000000\t34.469587\t-112.534801\t90.000000\t1\r\n";
+        "1\t0\t3\t") + QByteArray::number(takeoffCommand) + QByteArray(
+        "\t20.000000\t0.000000\t0.000000\t0.000000\t0.000000\t0.000000\t30.000000\t1\r\n"
+        "2\t0\t3\t16\t0.000000\t0.000000\t0.000000\t0.000000\t34.469587\t-112.534801\t90.000000\t1\r\n");
 
     QTemporaryDir tempDir;
     QVERIFY(tempDir.isValid());
@@ -57,10 +111,11 @@ void PlanMasterControllerTest::_testTakeoffTextFileLoad()
     // No QIODevice::Text: write the CRLF line endings verbatim on all platforms to match
     // the original repro file from the issue.
     QVERIFY(file.open(QIODevice::WriteOnly));
-    QVERIFY(file.write(kTakeoffMission) != -1);
+    QVERIFY(file.write(takeoffMission) != -1);
     file.close();
 
-    SettingsManager::instance()->appSettings()->offlineEditingFirmwareClass()->setRawValue(QGCMAVLink::FirmwareClassArduPilot);
+    SettingsManager::instance()->appSettings()->offlineEditingFirmwareClass()->setRawValue(firmwareClass);
+    SettingsManager::instance()->appSettings()->offlineEditingVehicleClass()->setRawValue(vehicleClass);
 
     _masterController->loadFromFile(filename);
 
@@ -71,7 +126,7 @@ void PlanMasterControllerTest::_testTakeoffTextFileLoad()
     // resulting in a single takeoff item carrying the waypoint's values.
     TakeoffMissionItem* takeoffItem = visualItems->value<TakeoffMissionItem*>(1);
     QVERIFY(takeoffItem);
-    QCOMPARE(static_cast<MAV_CMD>(takeoffItem->command()), MAV_CMD_NAV_TAKEOFF);
+    QCOMPARE(static_cast<MAV_CMD>(takeoffItem->command()), static_cast<MAV_CMD>(takeoffCommand));
     QCOMPARE(takeoffItem->missionItem().param7(), 30.0);
 
     SimpleMissionItem* waypointItem = visualItems->value<SimpleMissionItem*>(2);
@@ -84,9 +139,10 @@ void PlanMasterControllerTest::_testTakeoffTextFileLoad()
 void PlanMasterControllerTest::_testActiveVehicleChanged()
 {
     // The test emits missionManager->error() twice to verify signal propagation.
-    // Each emission triggers a showAppMessage debug log via PlanMasterController.
+    // Each emission triggers a showAppMessage debug log via PlanMasterController and a Vehicle warning.
     ignoreLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
                      QRegularExpression("Mission transfer failed"));
+    ignoreLogMessage("Vehicle.Vehicle", QtWarningMsg, QRegularExpression("Mission transfer failed"));
     // There was a defect where the PlanMasterController would, upon a new active vehicle,
     // overzelously disconnect all subscribers interested in the outgoing active vechicle.
     Vehicle* outgoingManagerVehicle = _masterController->managerVehicle();
@@ -142,18 +198,15 @@ void PlanMasterControllerTest::_testDirtyFlagsMatrix_data()
     };
 
     const QList<ScenarioExpectation> scenarioExpectations = {
-        { UploadPreservesSaveDirtyFalse,      "upload completion keeps save false",  DirtyStateUnchanged, DirtyStateFalse },
-        { UploadPreservesSaveDirtyTrue,       "upload completion keeps save true",   DirtyStateUnchanged, DirtyStateFalse },
-        { UploadFalseOnPlanClear,             "upload false on clear",               DirtyStateFalse,     DirtyStateFalse },
-        { UploadTrueWhenSaveTrue,             "upload true when save true",          DirtyStateTrue,      DirtyStateTrue },
-        { UploadTrueOnNewPlanLoad,            "upload true on new plan load",        DirtyStateFalse,     DirtyStateTrue },
-        { SaveToFilePreservesUploadDirtyTrue, "saveToFile keeps upload true",        DirtyStateFalse,     DirtyStateUnchanged },
-        { SaveToFilePreservesUploadDirtyFalse,"saveToFile keeps upload false",       DirtyStateFalse,     DirtyStateUnchanged },
-        { SaveFalseOnSuccessfulLoad,          "save false on successful load",       DirtyStateFalse,     DirtyStateTrue },
-        { ClearSaveDirtyPreservesUploadTrue,  "clear save dirty keeps upload true",  DirtyStateFalse,     DirtyStateUnchanged },
-        { ClearSaveDirtyPreservesUploadFalse, "clear save dirty keeps upload false", DirtyStateFalse,     DirtyStateUnchanged },
-        { DownloadWithItemsNotDirtyForSave,   "download with items stays clean",     DirtyStateFalse,     DirtyStateFalse },
-        { DownloadEmptyNotDirtyForSave,       "download empty keeps save clean",     DirtyStateFalse,     DirtyStateFalse },
+        {UploadPreservesSaveDirty, "upload completion keeps save dirty", DirtyStateUnchanged, DirtyStateFalse},
+        {UploadFalseOnPlanClear, "upload false on clear", DirtyStateFalse, DirtyStateFalse},
+        {UploadTrueWhenSaveTrue, "upload true when save true", DirtyStateTrue, DirtyStateTrue},
+        {UploadTrueOnNewPlanLoad, "upload true on new plan load", DirtyStateFalse, DirtyStateTrue},
+        {SaveToFilePreservesUploadDirty, "saveToFile keeps upload dirty", DirtyStateFalse, DirtyStateUnchanged},
+        {SaveFalseOnSuccessfulLoad, "save false on successful load", DirtyStateFalse, DirtyStateTrue},
+        {ClearSaveDirtyPreservesUpload, "clear save dirty keeps upload", DirtyStateFalse, DirtyStateUnchanged},
+        {DownloadWithItemsNotDirtyForSave, "download with items stays clean", DirtyStateFalse, DirtyStateFalse},
+        {DownloadEmptyNotDirtyForSave, "download empty keeps save clean", DirtyStateFalse, DirtyStateFalse},
     };
 
     const QList<DirtyState> initialStates = {
@@ -226,58 +279,44 @@ void PlanMasterControllerTest::_testDirtyFlagsMatrix()
     QSignalSpy dirtyForUploadChangedSpy(_masterController, &PlanMasterController::dirtyForUploadChanged);
 
     switch (scenario) {
-    case UploadPreservesSaveDirtyFalse: {
-        const bool invoked = QMetaObject::invokeMethod(_masterController, "_sendRallyPointsComplete", Qt::DirectConnection);
-        QVERIFY(invoked);
-        break;
-    }
-    case UploadPreservesSaveDirtyTrue: {
-        const bool invoked = QMetaObject::invokeMethod(_masterController, "_sendRallyPointsComplete", Qt::DirectConnection);
-        QVERIFY(invoked);
-        break;
-    }
-    case UploadFalseOnPlanClear:
-        _masterController->removeAll();
-        break;
-    case UploadTrueWhenSaveTrue:
-        _masterController->_setDirtyForSave(true);
-        break;
-    case UploadTrueOnNewPlanLoad:
-        _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
-        break;
-    case SaveToFilePreservesUploadDirtyTrue: {
-        const QString saveFile = QDir::temp().filePath(QStringLiteral("qgc_planmaster_test_%1.plan").arg(QDateTime::currentMSecsSinceEpoch()));
-        QVERIFY(_masterController->saveToFile(saveFile));
-        QFile::remove(saveFile);
-        break;
-    }
-    case SaveToFilePreservesUploadDirtyFalse: {
-        const QString saveFile = QDir::temp().filePath(QStringLiteral("qgc_planmaster_test_%1.plan").arg(QDateTime::currentMSecsSinceEpoch()));
-        QVERIFY(_masterController->saveToFile(saveFile));
-        QFile::remove(saveFile);
-        break;
-    }
-    case SaveFalseOnSuccessfulLoad:
-        _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
-        break;
-    case ClearSaveDirtyPreservesUploadTrue:
-        _masterController->_setDirtyForSave(false);
-        break;
-    case ClearSaveDirtyPreservesUploadFalse:
-        _masterController->_setDirtyForSave(false);
-        break;
-    case DownloadWithItemsNotDirtyForSave: {
-        QVERIFY(_masterController->containsItems());
-        const bool invoked = QMetaObject::invokeMethod(_masterController, "_loadRallyPointsComplete", Qt::DirectConnection);
-        QVERIFY(invoked);
-        break;
-    }
-    case DownloadEmptyNotDirtyForSave: {
-        QVERIFY(!_masterController->containsItems());
-        const bool invoked = QMetaObject::invokeMethod(_masterController, "_loadRallyPointsComplete", Qt::DirectConnection);
-        QVERIFY(invoked);
-        break;
-    }
+        case UploadPreservesSaveDirty:
+            _masterController->_sendSequence = PlanMasterController::SyncSequence::RallyPoints;
+            _masterController->_sendRallyPointsComplete();
+            break;
+        case UploadFalseOnPlanClear:
+            _masterController->removeAll();
+            break;
+        case UploadTrueWhenSaveTrue:
+            _masterController->_setDirtyForSave(true);
+            break;
+        case UploadTrueOnNewPlanLoad:
+            _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+            break;
+        case SaveToFilePreservesUploadDirty: {
+            const QString saveFile = QDir::temp().filePath(
+                QStringLiteral("qgc_planmaster_test_%1.plan").arg(QDateTime::currentMSecsSinceEpoch()));
+            QVERIFY(_masterController->saveToFile(saveFile));
+            QFile::remove(saveFile);
+            break;
+        }
+        case SaveFalseOnSuccessfulLoad:
+            _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+            break;
+        case ClearSaveDirtyPreservesUpload:
+            _masterController->_setDirtyForSave(false);
+            break;
+        case DownloadWithItemsNotDirtyForSave: {
+            QVERIFY(_masterController->containsItems());
+            _masterController->_loadSequence = PlanMasterController::SyncSequence::RallyPoints;
+            _masterController->_loadRallyPointsComplete();
+            break;
+        }
+        case DownloadEmptyNotDirtyForSave: {
+            QVERIFY(!_masterController->containsItems());
+            _masterController->_loadSequence = PlanMasterController::SyncSequence::RallyPoints;
+            _masterController->_loadRallyPointsComplete();
+            break;
+        }
     }
 
     const auto resolveExpected = [](int expectedState, bool unchangedValue) -> bool {
@@ -316,189 +355,176 @@ void PlanMasterControllerTest::_testDirtyFlagsMatrix()
     }
 }
 
-void PlanMasterControllerTest::_testFileNamesSetOnLoad()
+void PlanMasterControllerTest::_testFileAssociationSetOnLoad()
 {
-    QSignalSpy currentNameSpy(_masterController, &PlanMasterController::currentPlanFileNameChanged);
-    QSignalSpy originalNameSpy(_masterController, &PlanMasterController::originalPlanFileNameChanged);
+    QSignalSpy currentFileSpy(_masterController, &PlanMasterController::currentPlanFileChanged);
 
-    // Before load, names should be empty
+    // Before load, file association should be empty
+    QVERIFY(_masterController->currentPlanFile().isEmpty());
     QVERIFY(_masterController->currentPlanFileName().isEmpty());
-    QVERIFY(_masterController->originalPlanFileName().isEmpty());
 
     _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
 
-    // After successful load, both names should be set to the base name
+    // After successful load, the file association should be set
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
     QCOMPARE(_masterController->currentPlanFileName(), QStringLiteral("MissionPlanner"));
-    QCOMPARE(_masterController->originalPlanFileName(), QStringLiteral("MissionPlanner"));
-
-    // Signals should have fired
-    QVERIFY(currentNameSpy.count() >= 1);
-    QVERIFY(originalNameSpy.count() >= 1);
+    QVERIFY(currentFileSpy.count() >= 1);
 }
 
-void PlanMasterControllerTest::_testCurrentPlanFileNameWritable()
+void PlanMasterControllerTest::_testFailedLoadClearsFileAssociation()
+{
+    struct MalformedFileCase {
+        const char* fileName;
+        const char* contents;
+    };
+    const QList<MalformedFileCase> malformedCases = {
+        { "Malformed.waypoints", "not a mission file" }, // Text parse failure
+        { "Malformed.plan",      "{ not valid json" },   // JSON validation failure
+    };
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+
+    for (const MalformedFileCase& malformedCase : malformedCases) {
+        const QString context = QString::fromLatin1(malformedCase.fileName);
+
+        _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+        QVERIFY2(!_masterController->currentPlanFile().isEmpty(), qPrintable(context));
+
+        const QString malformedPath = tempDir.filePath(context);
+        QFile malformedFile(malformedPath);
+        QVERIFY2(malformedFile.open(QIODevice::WriteOnly), qPrintable(context));
+        QVERIFY2(malformedFile.write(malformedCase.contents) != -1, qPrintable(context));
+        malformedFile.close();
+
+        // A failed load clears the file association
+        expectLogMessage("API.QGCApplication.AppMessage", QtDebugMsg,
+                         QRegularExpression("Error loading Plan file"));
+        _masterController->loadFromFile(malformedPath);
+        verifyExpectedLogMessage();
+
+        QVERIFY2(_masterController->currentPlanFile().isEmpty(), qPrintable(context));
+        QVERIFY2(_masterController->currentPlanFileName().isEmpty(), qPrintable(context));
+    }
+}
+
+void PlanMasterControllerTest::_testDownloadClearsFileAssociation()
 {
     _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
 
-    QSignalSpy currentNameSpy(_masterController, &PlanMasterController::currentPlanFileNameChanged);
-    QSignalSpy originalNameSpy(_masterController, &PlanMasterController::originalPlanFileNameChanged);
+    // Download completion replaces editor contents with the vehicle's plan, so the
+    // previous file association no longer describes what is in the editor
+    _masterController->_loadSequence = PlanMasterController::SyncSequence::RallyPoints;
+    _masterController->_loadRallyPointsComplete();
 
-    // Rename via the writable property
-    _masterController->setCurrentPlanFileName(QStringLiteral("RenamedPlan"));
-
-    QCOMPARE(_masterController->currentPlanFileName(), QStringLiteral("RenamedPlan"));
-    // Original should remain unchanged
-    QCOMPARE(_masterController->originalPlanFileName(), QStringLiteral("MissionPlanner"));
-
-    QCOMPARE(currentNameSpy.count(), 1);
-    QCOMPARE(originalNameSpy.count(), 0);
-
-    // Setting to the same value should not emit again
-    _masterController->setCurrentPlanFileName(QStringLiteral("RenamedPlan"));
-    QCOMPARE(currentNameSpy.count(), 1);
+    QVERIFY(_masterController->currentPlanFile().isEmpty());
+    QVERIFY(_masterController->currentPlanFileName().isEmpty());
+    QVERIFY(!_masterController->dirtyForSave());
+    QVERIFY(!_masterController->dirtyForUpload());
 }
 
-void PlanMasterControllerTest::_testPlanFileRenamed()
-{
-    // Before load, planFileRenamed should be false (both names empty)
-    QVERIFY(!_masterController->planFileRenamed());
-
-    _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
-
-    // After load, current == original → not renamed
-    QVERIFY(!_masterController->planFileRenamed());
-
-    // Rename
-    _masterController->setCurrentPlanFileName(QStringLiteral("NewName"));
-    QVERIFY(_masterController->planFileRenamed());
-
-    // Rename back to original
-    _masterController->setCurrentPlanFileName(QStringLiteral("MissionPlanner"));
-    QVERIFY(!_masterController->planFileRenamed());
-}
-
-void PlanMasterControllerTest::_testSaveWithCurrentName()
+void PlanMasterControllerTest::_testBackgroundSyncPreservesFileAssociation()
 {
     _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
+    _masterController->_setDirtyForSaveUnitTest(true);
 
-    // First save to a real (writable) directory so _currentPlanFile points somewhere valid
-    QTemporaryDir tmpDir;
-    QVERIFY(tmpDir.isValid());
-    const QString initialPath = QStringLiteral("%1/MissionPlanner.%2").arg(tmpDir.path(), _masterController->fileExtension());
-    QVERIFY(_masterController->saveToFile(initialPath));
+    // Manager loadComplete also fires for the automatic download at vehicle connect. When no
+    // download was requested the editor contents are preserved, so the file association and
+    // dirty state must survive.
+    _masterController->_loadRallyPointsComplete();
 
-    // Rename
-    _masterController->setCurrentPlanFileName(QStringLiteral("TestSaveRenamed"));
-
-    // Save with the renamed name
-    QVERIFY(_masterController->saveWithCurrentName());
-
-    // After save, original should now match the renamed name
-    QCOMPARE(_masterController->originalPlanFileName(), QStringLiteral("TestSaveRenamed"));
-    QCOMPARE(_masterController->currentPlanFileName(), QStringLiteral("TestSaveRenamed"));
-    QVERIFY(!_masterController->planFileRenamed());
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
+    QCOMPARE(_masterController->currentPlanFileName(), QStringLiteral("MissionPlanner"));
+    QVERIFY(_masterController->dirtyForSave());
 }
 
-void PlanMasterControllerTest::_testSaveWithCurrentNameNoFile()
-{
-    // No file loaded — saveWithCurrentName with empty name should fail
-    QVERIFY(!_masterController->saveWithCurrentName());
-
-    // Set a name without loading a file first (simulates typing a name in the UI)
-    _masterController->setCurrentPlanFileName(QStringLiteral("BrandNewPlan"));
-
-    // Should save to the default mission save directory
-    QVERIFY(_masterController->saveWithCurrentName());
-
-    const QString expectedDir = SettingsManager::instance()->appSettings()->missionSavePath();
-    const QString expectedPath = QStringLiteral("%1/BrandNewPlan.%2").arg(expectedDir, _masterController->fileExtension());
-    QCOMPARE(_masterController->currentPlanFile(), expectedPath);
-    QCOMPARE(_masterController->originalPlanFileName(), QStringLiteral("BrandNewPlan"));
-
-    // Clean up
-    QFile::remove(expectedPath);
-}
-
-void PlanMasterControllerTest::_testResolvedPlanFileExists()
-{
-    // Empty name → should return false
-    QVERIFY(!_masterController->resolvedPlanFileExists());
-
-    // Save a file so it exists on disk
-    QTemporaryDir tmpDir;
-    QVERIFY(tmpDir.isValid());
-    const QString savePath = QStringLiteral("%1/ExistingPlan.%2").arg(tmpDir.path(), _masterController->fileExtension());
-    QVERIFY(_masterController->saveToFile(savePath));
-
-    // Now rename to the same base name — file exists at resolved path
-    _masterController->setCurrentPlanFileName(QStringLiteral("ExistingPlan"));
-    QVERIFY(_masterController->resolvedPlanFileExists());
-
-    // Rename to something non-existent
-    _masterController->setCurrentPlanFileName(QStringLiteral("DoesNotExist"));
-    QVERIFY(!_masterController->resolvedPlanFileExists());
-}
-
-void PlanMasterControllerTest::_testFileNamesClearedOnRemoveAll()
+void PlanMasterControllerTest::_testUnrequestedSendCompletePreservesDirtyForUpload()
 {
     _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+    QVERIFY(_masterController->dirtyForUpload());
 
-    // Verify names are set
-    QVERIFY(!_masterController->currentPlanFileName().isEmpty());
-    QVERIFY(!_masterController->originalPlanFileName().isEmpty());
+    // Manager sendComplete can fire for sends this controller did not request (Fly view and
+    // Plan view controllers share the same vehicle managers), so dirtyForUpload must survive.
+    _masterController->_sendRallyPointsComplete();
 
-    QSignalSpy currentNameSpy(_masterController, &PlanMasterController::currentPlanFileNameChanged);
-    QSignalSpy originalNameSpy(_masterController, &PlanMasterController::originalPlanFileNameChanged);
+    QVERIFY(_masterController->dirtyForUpload());
+}
+
+void PlanMasterControllerTest::_testStaleInitialPlanLoadRallyCompletePreservesPlan()
+{
+    // A rally-unsupported vehicle never emits rally loadComplete during initial connect, so the
+    // sequence can still be InitialPlanLoad long after the download. A later unrelated rally
+    // completion must not clear a newly opened plan.
+    _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
+
+    _masterController->_loadSequence = PlanMasterController::SyncSequence::InitialPlanLoad;
+    _masterController->_loadRallyPointsComplete();
+
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
+    QCOMPARE(_masterController->currentPlanFileName(), QStringLiteral("MissionPlanner"));
+}
+
+void PlanMasterControllerTest::_testShowPlanFromVehicleClearsFileAssociation()
+{
+    _connectMockLink(MAV_AUTOPILOT_PX4);
+    QTRY_VERIFY_WITH_TIMEOUT(_masterController->managerVehicle()->initialPlanRequestComplete(), 10000);
+
+    _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
+
+    // Showing the vehicle's plan replaces the editor contents, so the previous file
+    // association no longer describes them
+    _masterController->showPlanFromManagerVehicle();
+
+    QVERIFY(_masterController->currentPlanFile().isEmpty());
+    QVERIFY(!_masterController->dirtyForSave());
+}
+
+void PlanMasterControllerTest::_testFileAssociationClearedOnRemoveAll()
+{
+    _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
+
+    QSignalSpy currentFileSpy(_masterController, &PlanMasterController::currentPlanFileChanged);
 
     _masterController->removeAll();
 
-    // Names should be cleared
-    QVERIFY(_masterController->currentPlanFileName().isEmpty());
-    QVERIFY(_masterController->originalPlanFileName().isEmpty());
     QVERIFY(_masterController->currentPlanFile().isEmpty());
-
-    QVERIFY(currentNameSpy.count() >= 1);
-    QVERIFY(originalNameSpy.count() >= 1);
+    QVERIFY(_masterController->currentPlanFileName().isEmpty());
+    QVERIFY(currentFileSpy.count() >= 1);
 }
 
-void PlanMasterControllerTest::_testFileNamesClearedOnRemoveAllFromVehicle()
+void PlanMasterControllerTest::_testFileAssociationClearedOnRemoveAllFromVehicle()
 {
     _connectMockLink(MAV_AUTOPILOT_PX4);
 
     _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
+    QVERIFY(!_masterController->currentPlanFile().isEmpty());
 
-    // Verify names are set
-    QVERIFY(!_masterController->currentPlanFileName().isEmpty());
-    QVERIFY(!_masterController->originalPlanFileName().isEmpty());
-
-    QSignalSpy currentNameSpy(_masterController, &PlanMasterController::currentPlanFileNameChanged);
-    QSignalSpy originalNameSpy(_masterController, &PlanMasterController::originalPlanFileNameChanged);
+    QSignalSpy currentFileSpy(_masterController, &PlanMasterController::currentPlanFileChanged);
 
     _masterController->removeAllFromVehicle();
 
-    // Names should be cleared
-    QVERIFY(_masterController->currentPlanFileName().isEmpty());
-    QVERIFY(_masterController->originalPlanFileName().isEmpty());
     QVERIFY(_masterController->currentPlanFile().isEmpty());
-
-    QVERIFY(currentNameSpy.count() >= 1);
-    QVERIFY(originalNameSpy.count() >= 1);
+    QVERIFY(_masterController->currentPlanFileName().isEmpty());
+    QVERIFY(currentFileSpy.count() >= 1);
 }
 
-void PlanMasterControllerTest::_testSaveUpdatesOriginalFileName()
+void PlanMasterControllerTest::_testSaveUpdatesFileName()
 {
     _masterController->loadFromFile(":/unittest/MissionPlanner.waypoints");
-    QCOMPARE(_masterController->originalPlanFileName(), QStringLiteral("MissionPlanner"));
+    QCOMPARE(_masterController->currentPlanFileName(), QStringLiteral("MissionPlanner"));
 
     // Save to a completely different path
     const QString saveFile = QDir::temp().filePath(
         QStringLiteral("qgc_planmaster_rename_%1.plan").arg(QDateTime::currentMSecsSinceEpoch()));
     QVERIFY(_masterController->saveToFile(saveFile));
 
-    // Both names should now reflect the new file base name
-    const QString expectedBase = QFileInfo(saveFile).completeBaseName();
-    QCOMPARE(_masterController->currentPlanFileName(), expectedBase);
-    QCOMPARE(_masterController->originalPlanFileName(), expectedBase);
+    // Name should now reflect the new file base name
+    QCOMPARE(_masterController->currentPlanFileName(), QFileInfo(saveFile).completeBaseName());
 
     // Clean up
     QFile::remove(saveFile);
@@ -644,6 +670,247 @@ void PlanMasterControllerTest::_testPlanCreatorsFiltered()
     QVERIFY(fixedWingCount > 0);
 
     QCOMPARE(fixedWingCount, multiRotorCount - 1);
+}
+
+void PlanMasterControllerTest::_testEditMarksDirtyForSave_data()
+{
+    QTest::addColumn<bool>("reloadAfterSave");
+    QTest::addColumn<QString>("editTarget");
+
+    for (const bool reload : {false, true}) {
+        for (const QString& target :
+             {QStringLiteral("waypoint"), QStringLiteral("fencePolygon"), QStringLiteral("fenceCircle"),
+              QStringLiteral("rallyPoint"), QStringLiteral("rallyPointFact")}) {
+            QTest::newRow(qPrintable(QStringLiteral("%1, %2").arg(reload ? "after load" : "after save", target)))
+                << reload << target;
+        }
+    }
+}
+
+void PlanMasterControllerTest::_testEditMarksDirtyForSave()
+{
+    QFETCH(bool, reloadAfterSave);
+    QFETCH(QString, editTarget);
+
+    const QGeoCoordinate center(47.3977, 8.5456);
+    MissionController* const missionController = _masterController->missionController();
+    GeoFenceController* const geoFenceController = _masterController->geoFenceController();
+    RallyPointController* const rallyPointController = _masterController->rallyPointController();
+    missionController->setHomePosition(center);
+    QVERIFY(missionController->insertSimpleMissionItem(center.atDistanceAndAzimuth(200, 0), 1, false));
+    geoFenceController->addInclusionPolygon(center.atDistanceAndAzimuth(500, 315),
+                                            center.atDistanceAndAzimuth(500, 135));
+    geoFenceController->addInclusionCircle(center.atDistanceAndAzimuth(300, 315),
+                                           center.atDistanceAndAzimuth(300, 135));
+    rallyPointController->addPoint(center.atDistanceAndAzimuth(100, 180));
+    QVERIFY(_masterController->dirtyForSave());
+
+    QTemporaryDir tempDir;
+    QVERIFY(tempDir.isValid());
+    const QString planFile = tempDir.filePath(QStringLiteral("edit.plan"));
+    QVERIFY(_masterController->saveToFile(planFile));
+    if (reloadAfterSave) {
+        _masterController->removeAll();
+        _masterController->loadFromFile(planFile);
+        QCOMPARE(missionController->visualItems()->count(), 2);
+        QCOMPARE(geoFenceController->polygons()->count(), 1);
+        QCOMPARE(geoFenceController->circles()->count(), 1);
+        QCOMPARE(rallyPointController->points()->count(), 1);
+    }
+    QVERIFY(!_masterController->dirtyForSave());
+
+    if (editTarget == QStringLiteral("waypoint")) {
+        SimpleMissionItem* const waypoint = missionController->visualItems()->value<SimpleMissionItem*>(1);
+        QVERIFY(waypoint);
+        waypoint->altitude()->setRawValue(waypoint->altitude()->rawValue().toDouble() + 10);
+    } else if (editTarget == QStringLiteral("fencePolygon")) {
+        QGCMapPolygon* const polygon = geoFenceController->polygons()->value<QGCMapPolygon*>(0);
+        QVERIFY(polygon);
+        polygon->adjustVertex(0, polygon->vertexCoordinate(0).atDistanceAndAzimuth(50, 0));
+    } else if (editTarget == QStringLiteral("fenceCircle")) {
+        QGCMapCircle* const circle = geoFenceController->circles()->value<QGCMapCircle*>(0);
+        QVERIFY(circle);
+        circle->radius()->setRawValue(circle->radius()->rawValue().toDouble() + 50);
+    } else if (editTarget == QStringLiteral("rallyPointFact")) {
+        // The rally point editor writes these Facts directly
+        RallyPoint* const rallyPoint = rallyPointController->points()->value<RallyPoint*>(0);
+        QVERIFY(rallyPoint);
+        Fact* const altitudeFact = rallyPoint->altitude();
+        altitudeFact->setRawValue(altitudeFact->rawValue().toDouble() + 10);
+    } else {
+        RallyPoint* const rallyPoint = rallyPointController->points()->value<RallyPoint*>(0);
+        QVERIFY(rallyPoint);
+        rallyPoint->setCoordinate(rallyPoint->coordinate().atDistanceAndAzimuth(50, 0));
+    }
+
+    QVERIFY(_masterController->dirtyForSave());
+}
+
+void PlanMasterControllerTest::_testRallyPointFileFrames_data()
+{
+    QTest::addColumn<QByteArray>("json");
+    QTest::addColumn<bool>("expectLoaded");
+    QTest::addColumn<QList<int>>("expectedFrames");
+
+    const int relative = QGroundControlQmlGlobal::AltitudeFrameRelative;
+    const int absolute = QGroundControlQmlGlobal::AltitudeFrameAbsolute;
+    const int terrain = QGroundControlQmlGlobal::AltitudeFrameTerrain;
+
+    // Frames are stored as MAV_FRAME numbers: 0 global (AMSL), 3 global relative alt, 10 global terrain alt
+    QTest::newRow("version 3 keeps each frame") << QByteArray(R"({"version":3,"points":[
+               {"coordinate":[47.1,8.1,10],"frame":3},
+               {"coordinate":[47.2,8.2,500],"frame":0},
+               {"coordinate":[47.3,8.3,20],"frame":10}]})")
+                                                << true << QList<int>{relative, absolute, terrain};
+    QTest::newRow("version 2 has no frames so it is relative")
+        << QByteArray(R"({"version":2,"points":[[47.1,8.1,10],[47.2,8.2,20]]})") << true
+        << QList<int>{relative, relative};
+    QTest::newRow("version 3 unsupported frame")
+        << QByteArray(R"({"version":3,"points":[{"coordinate":[47.1,8.1,10],"frame":1}]})") << false << QList<int>{};
+    QTest::newRow("version 3 missing frame")
+        << QByteArray(R"({"version":3,"points":[{"coordinate":[47.1,8.1,10]}]})") << false << QList<int>{};
+    QTest::newRow("version 3 point is not an object")
+        << QByteArray(R"({"version":3,"points":[[47.1,8.1,10]]})") << false << QList<int>{};
+    QTest::newRow("newer version") << QByteArray(R"({"version":4,"points":[]})") << false << QList<int>{};
+}
+
+void PlanMasterControllerTest::_testRallyPointFileFrames()
+{
+    QFETCH(QByteArray, json);
+    QFETCH(bool, expectLoaded);
+    QFETCH(QList<int>, expectedFrames);
+
+    RallyPointController* const rallyPointController = _masterController->rallyPointController();
+    QString errorString;
+
+    QCOMPARE(rallyPointController->load(QJsonDocument::fromJson(json).object(), errorString), expectLoaded);
+    QCOMPARE(errorString.isEmpty(), expectLoaded);
+    if (!expectLoaded) {
+        return;
+    }
+
+    QCOMPARE(rallyPointController->points()->count(), expectedFrames.count());
+    for (int i = 0; i < expectedFrames.count(); i++) {
+        const RallyPoint* const rallyPoint = rallyPointController->points()->value<RallyPoint*>(i);
+        QVERIFY(rallyPoint);
+        QCOMPARE(int(rallyPoint->altitudeFrame()), expectedFrames[i]);
+    }
+}
+
+void PlanMasterControllerTest::_testRallyPointFramesSurviveSave()
+{
+    RallyPointController* const rallyPointController = _masterController->rallyPointController();
+    rallyPointController->points()->append(new RallyPoint(
+        QGeoCoordinate(47.1, 8.1, 10), QGroundControlQmlGlobal::AltitudeFrameRelative, rallyPointController));
+    rallyPointController->points()->append(new RallyPoint(
+        QGeoCoordinate(47.2, 8.2, 500), QGroundControlQmlGlobal::AltitudeFrameAbsolute, rallyPointController));
+
+    QJsonObject json;
+    rallyPointController->save(json);
+    QString errorString;
+    QVERIFY2(rallyPointController->load(json, errorString), qPrintable(errorString));
+
+    QCOMPARE(rallyPointController->points()->count(), 2);
+    const RallyPoint* const relativePoint = rallyPointController->points()->value<RallyPoint*>(0);
+    const RallyPoint* const absolutePoint = rallyPointController->points()->value<RallyPoint*>(1);
+    QCOMPARE(int(relativePoint->altitudeFrame()), int(QGroundControlQmlGlobal::AltitudeFrameRelative));
+    QCOMPARE(relativePoint->coordinate().altitude(), 10.0);
+    QCOMPARE(int(absolutePoint->altitudeFrame()), int(QGroundControlQmlGlobal::AltitudeFrameAbsolute));
+    QCOMPARE(absolutePoint->coordinate().altitude(), 500.0);
+}
+
+void PlanMasterControllerTest::_testRallyPointDefaultAltitude_data()
+{
+    QTest::addColumn<int>("firmwareType");
+    QTest::addColumn<double>("expectedFirstAltitude");
+    QTest::addColumn<double>("expectedAltitude");
+    QTest::addColumn<int>("expectedFrame");
+
+    const double missionAltitude =
+        SettingsManager::instance()->appSettings()->defaultMissionItemAltitude()->rawValue().toDouble();
+
+    // ArduPilot altitudes are flight altitudes: the first point uses the default mission altitude and the next
+    // point starts from the previous one
+    QTest::newRow("ArduPilot first point uses the default mission altitude, then copies the previous")
+        << int(MAV_AUTOPILOT_ARDUPILOTMEGA) << missionAltitude << 77.0
+        << int(QGroundControlQmlGlobal::AltitudeFrameAbsolute);
+    // PX4 altitudes are ground heights that differ per point, so the previous value must not be reused
+    QTest::newRow("PX4 starts every point from the default")
+        << int(MAV_AUTOPILOT_PX4) << RallyPoint::getDefaultFactAltitude() << RallyPoint::getDefaultFactAltitude()
+        << int(QGroundControlQmlGlobal::AltitudeFrameRelative);
+}
+
+void PlanMasterControllerTest::_testRallyPointDefaultAltitude()
+{
+    QFETCH(int, firmwareType);
+    QFETCH(double, expectedFirstAltitude);
+    QFETCH(double, expectedAltitude);
+    QFETCH(int, expectedFrame);
+
+    PlanMasterController* const masterController =
+        new PlanMasterController(static_cast<MAV_AUTOPILOT>(firmwareType), MAV_TYPE_QUADROTOR, this);
+    RallyPointController* const rallyPointController = masterController->rallyPointController();
+    const QGeoCoordinate coordinate(47.3977, 8.5456);
+
+    rallyPointController->addPoint(coordinate);
+    RallyPoint* const firstPoint = rallyPointController->points()->value<RallyPoint*>(0);
+    QVERIFY(firstPoint);
+    QCOMPARE(firstPoint->coordinate().altitude(), expectedFirstAltitude);
+    firstPoint->setAltitudeFrame(QGroundControlQmlGlobal::AltitudeFrameAbsolute);
+    firstPoint->setCoordinate(QGeoCoordinate(coordinate.latitude(), coordinate.longitude(), 77.0));
+
+    rallyPointController->addPoint(coordinate.atDistanceAndAzimuth(100, 0));
+
+    const RallyPoint* const secondPoint = rallyPointController->points()->value<RallyPoint*>(1);
+    QVERIFY(secondPoint);
+    QCOMPARE(secondPoint->coordinate().altitude(), expectedAltitude);
+    QCOMPARE(int(secondPoint->altitudeFrame()), expectedFrame);
+
+    delete masterController;
+}
+
+void PlanMasterControllerTest::_testRallyPointFramesSurviveVehicleRoundTrip()
+{
+    _connectMockLink(MAV_AUTOPILOT_PX4);
+    QTRY_VERIFY_WITH_TIMEOUT(_vehicle->initialPlanRequestComplete(), 10000);
+
+    RallyPointManager* const rallyPointManager = _vehicle->rallyPointManager();
+    QSignalSpy sendSpy(rallyPointManager, &RallyPointManager::sendComplete);
+    QSignalSpy loadSpy(rallyPointManager, &RallyPointManager::loadComplete);
+
+    const QList<RallyPointData> sentPoints = {
+        {QGeoCoordinate(47.1, 8.1, 10), MAV_FRAME_GLOBAL_RELATIVE_ALT},
+        {QGeoCoordinate(47.2, 8.2, 500), MAV_FRAME_GLOBAL},
+    };
+    rallyPointManager->sendToVehicle(sentPoints);
+    QTRY_COMPARE_WITH_TIMEOUT(sendSpy.count(), 1, 10000);
+    QVERIFY(!sendSpy.first().at(0).toBool());
+
+    loadSpy.clear();
+    rallyPointManager->loadFromVehicle();
+    QTRY_VERIFY_WITH_TIMEOUT(!loadSpy.isEmpty(), 10000);
+
+    const QList<RallyPointData> loadedPoints = rallyPointManager->points();
+    QCOMPARE(loadedPoints.count(), sentPoints.count());
+    for (int i = 0; i < sentPoints.count(); i++) {
+        QCOMPARE(loadedPoints[i].coordinate.altitude(), sentPoints[i].coordinate.altitude());
+        QCOMPARE(int(loadedPoints[i].frame), int(sentPoints[i].frame));
+    }
+}
+
+void PlanMasterControllerTest::_testPendingRallyTerrainBlocksSaveAndUpload()
+{
+    RallyPointController* const rallyPointController = _masterController->rallyPointController();
+    QCOMPARE(_masterController->readyForSaveState(), int(VisualMissionItem::ReadyForSave));
+
+    rallyPointController->addPoint(QGeoCoordinate(47.3977, 8.5456));
+    RallyPoint* const rallyPoint = rallyPointController->points()->value<RallyPoint*>(0);
+    QVERIFY(rallyPoint);
+    rallyPoint->useTerrainAltitude();
+    QCOMPARE(_masterController->readyForSaveState(), int(VisualMissionItem::NotReadyForSaveTerrain));
+
+    rallyPoint->altitude()->setRawValue(50.0);
+    QCOMPARE(_masterController->readyForSaveState(), int(VisualMissionItem::ReadyForSave));
 }
 
 #include "UnitTest.h"
