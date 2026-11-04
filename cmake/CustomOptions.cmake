@@ -178,11 +178,11 @@ option(QGC_ENABLE_GST_VIDEOSTREAMING "Enable GStreamer video backend" ON)
 # ============================================================================
 
 set(QGC_MAVLINK_GIT_REPO
-    "https://github.com/mavlink/mavlink.git"
+    "https://github.com/DrinkingHook/mavlink.git"
     CACHE STRING "MAVLink repository URL"
 )
 set(QGC_MAVLINK_GIT_TAG
-    "87da370c02e40f6f9a2eacf1b162d7f07e640467"
+    "e3e41deb2662a358114b6928571c124b0c7dd366"
     CACHE STRING "MAVLink repository commit/tag"
 )
 set(QGC_MAVLINK_DIALECT

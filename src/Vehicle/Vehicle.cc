@@ -80,6 +80,7 @@
 #include "VehicleWindFactGroup.h"
 #include "VideoManager.h"
 #include "VideoSettings.h"
+#include "VehicleEngineFactGroup.h"
 
 #ifdef QT_DEBUG
 #include "MockLink.h"

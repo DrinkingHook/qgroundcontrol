@@ -43,6 +43,8 @@ target_sources(
             VehicleWindFactGroup.h
             VehicleHygrometerFactGroup.cc
             VehicleHygrometerFactGroup.h
+            VehicleEngineFactGroup.cc
+            VehicleEngineFactGroup.h
 )
 
 set(JSON_FILES
