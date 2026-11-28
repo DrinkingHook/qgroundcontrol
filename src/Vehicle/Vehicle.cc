@@ -137,12 +137,6 @@ Vehicle::Vehicle(LinkInterface* link, quint32 vehicleId, int defaultComponentId,
 
     _commonInit(link);
 
-    // Set video stream to udp if running ArduSub and Video is disabled
-    if (sub() && SettingsManager::instance()->videoSettings()->videoSource()->rawValue() == VideoSettings::videoDisabled) {
-        SettingsManager::instance()->videoSettings()->videoSource()->setRawValue(VideoSettings::videoSourceUDPH264);
-        SettingsManager::instance()->videoSettings()->lowLatencyMode()->setRawValue(true);
-    }
-
     _autopilotPlugin = _firmwarePlugin->autopilotPlugin(this);
     _autopilotPlugin->setParent(this);
 
@@ -2311,6 +2305,12 @@ void Vehicle::requestMessage(RequestMessageResultHandler resultHandler, void* re
     _reqMsgCoord->requestMessage(resultHandler, resultHandlerData, compId, messageId, param1, param2, param3, param4, param5);
 }
 
+void Vehicle::cancelRequestMessage(void* resultHandlerData)
+{
+    if (_reqMsgCoord) {
+        _reqMsgCoord->cancelRequests(resultHandlerData);
+    }
+}
 
 void Vehicle::setPrearmError(const QString& prearmError)
 {
