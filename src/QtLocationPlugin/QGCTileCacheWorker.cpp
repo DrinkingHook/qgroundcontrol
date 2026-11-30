@@ -184,6 +184,9 @@ void QGCCacheWorker::_runTask(QGCMapTask *task)
     case QGCMapTask::TaskType::taskImport:
         _importSets(task);
         break;
+    case QGCMapTask::TaskType::taskUpdateDataVersion:
+        _updateDataVersion(task);
+        break;
     default:
         qCWarning(QGCTileCacheWorkerLog) << "given unhandled task type" << task->type();
         break;
@@ -270,7 +273,7 @@ void QGCCacheWorker::_getTileSets(QGCMapTask *mtask)
         set->setBottomRightLon(rec.bottomRightLon);
         set->setMinZoom(rec.minZoom);
         set->setMaxZoom(rec.maxZoom);
-        set->setType(UrlFactory::getProviderTypeFromQtMapId(rec.type));
+        set->setType(UrlFactory::providerTypeFromCacheId(rec.type));
         set->setTotalTileCount(rec.numTiles);
         set->setDefaultSet(rec.defaultSet);
         set->setCreationDate(QDateTime::fromSecsSinceEpoch(rec.date));
@@ -412,6 +415,32 @@ void QGCCacheWorker::_resetCacheDatabase(QGCMapTask *mtask)
     task->setResetCompleted();
 }
 
+void QGCCacheWorker::_updateDataVersion(QGCMapTask* mtask)
+{
+    if (!_testTask(mtask)) {
+        return;
+    }
+
+    QGCUpdateDataVersionTask* task = static_cast<QGCUpdateDataVersionTask*>(mtask);
+    QList<DeletedTileSet> deletedSets;
+    const std::optional<bool> tilesDeleted =
+        _database->updateDataVersion(task->mapType(), task->version(), &deletedSets);
+    if (!tilesDeleted) {
+        mtask->setError("Error updating a data version");
+        return;
+    }
+    if (*tilesDeleted) {
+        _emitTotals();
+    }
+    QList<quint64> deletedSetIDs;
+    QStringList deletedSetNames;
+    for (const DeletedTileSet& set : deletedSets) {
+        deletedSetIDs.append(set.setID);
+        deletedSetNames.append(set.name);
+    }
+    task->setVersionUpdated(*tilesDeleted, deletedSetIDs, deletedSetNames);
+}
+
 void QGCCacheWorker::_importSets(QGCMapTask *mtask)
 {
     if (!_testTask(mtask)) {
@@ -441,6 +470,9 @@ void QGCCacheWorker::_importSets(QGCMapTask *mtask)
         _database->deleteBingNoTileTiles();
     }
 
+    if (result.tilesLeftOut > 0) {
+        task->setTilesLeftOut(result.tilesLeftOut);
+    }
     task->setImportCompleted();
 }
 

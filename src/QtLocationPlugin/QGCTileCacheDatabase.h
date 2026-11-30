@@ -1,14 +1,16 @@
 #pragma once
 
-#include <QtCore/QByteArray>
-#include <QtCore/QList>
-#include <QtCore/QString>
-
 #include <memory>
 #include <optional>
 
-#include "QGCTileCacheTypes.h"
+#include <QtCore/QByteArray>
+#include <QtCore/QHash>
+#include <QtCore/QList>
+#include <QtCore/QSet>
+#include <QtCore/QString>
+
 #include "QGCTile.h"
+#include "QGCTileCacheTypes.h"
 
 struct QGCCacheTile;
 class QSqlDatabase;
@@ -52,6 +54,15 @@ public:
 
     // Cache
     bool pruneCache(quint64 amount);
+    /// Records the data version of a provider whose tiles are replaced in place. If it differs
+    /// from the version recorded for the cached tiles, every tile of the provider is deleted in
+    /// the same transaction, along with the provider's offline tile sets, be they still empty.
+    /// With no version recorded both are kept.
+    /// @param deletedSets if set, receives the offline tile sets that were deleted
+    /// @return true if tiles were deleted, false if the cache held none of another version,
+    ///         nullopt if nothing was written
+    std::optional<bool> updateDataVersion(const QString& type, const QString& version,
+                                          QList<DeletedTileSet>* deletedSets = nullptr);
     void deleteBingNoTileTiles();
 
     // Stats
@@ -73,13 +84,37 @@ private:
     QSqlDatabase _database() const;
     bool _checkSchemaVersion();
     bool _createDB(QSqlDatabase db, bool createDefault = true);
+    /// Nothing can use the cached tiles of a provider that was removed, and nothing else would
+    /// ever delete those that are in no user tile set
+    void _deleteRetiredProviderTiles();
     quint64 _getDefaultTileSet();
     bool _deleteTilesByIDs(const QList<quint64> &ids);
+    /// The data version recorded in a tile cache for each provider, by cache id
+    static QHash<int, QString> _recordedDataVersions(QSqlDatabase db);
+    /// Providers whose tiles a merge must leave out: their tiles are replaced in place on the
+    /// server, and the import does not record the same data version for them as this cache does.
+    /// A tile of an unknown or another version could carry an error that has since been fixed.
+    QSet<int> _typesNotToMerge(QSqlDatabase importDB);
+    /// After another cache replaced this one: deletes the incoming tiles of versioned providers,
+    /// and those providers' tile sets, unless it records the data version for them that this
+    /// cache had recorded, @a ownVersions. What this cache had recorded stays as it was.
+    /// @return how many tiles were deleted, nullopt if deleting failed
+    std::optional<quint64> _deleteImportedTilesOfOtherDataVersions(const QHash<int, QString>& ownVersions);
+    /// Records @a versions, by cache id, in place of the data versions the cache records.
+    /// @return false if the cache may record other versions than those
+    [[nodiscard]] bool _restoreDataVersions(const QHash<int, QString>& versions);
+    /// Deletes the cached tiles of a provider and the provider's offline tile sets: nothing
+    /// downloads the tiles again, and a set left without them would look complete.
+    /// The caller provides the transaction.
+    /// @return how many tiles were deleted, nullopt if deleting failed
+    std::optional<quint64> _deleteTilesAndTheirTileSets(int cacheId, QList<DeletedTileSet>* deletedSets = nullptr);
+    /// Records in an exported file the data version of the tiles it holds, for providers that
+    /// have one. An import leaves out such tiles when it cannot tell their version.
+    void _exportDataVersions(QSqlDatabase exportDB);
     QString _deduplicateSetName(const QString &name);
-    quint64 _copyTilesForSet(QSqlDatabase srcDB, quint64 srcSetID, quint64 dstSetID,
-                              quint64 &currentCount, quint64 tileCount,
-                              int &lastProgress, ProgressCallback progressCb,
-                              quint64 *tilesIteratedOut, bool useTransaction = true);
+    quint64 _copyTilesForSet(QSqlDatabase srcDB, quint64 srcSetID, quint64 dstSetID, quint64& currentCount,
+                             quint64 tileCount, int& lastProgress, ProgressCallback progressCb,
+                             quint64* tilesIteratedOut, const QSet<int>& skippedTypes, bool useTransaction = true);
 
     QString _databasePath;
     QString _connectionName;

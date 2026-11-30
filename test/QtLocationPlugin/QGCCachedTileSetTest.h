@@ -22,4 +22,9 @@ private slots:
     void _testCompleteWhenDefaultSet();
     void _testCompleteWhenAllSaved();
     void _testSetSelectedEmitsSignal();
+    void _testPendingTileIsRequestedFromItsOwnProvider();
+    void _testDownloadWaitsForTheDataVersionCheck_data();
+    void _testDownloadWaitsForTheDataVersionCheck();
+    void _testUnusableTileIsCountedAsAnError_data();
+    void _testUnusableTileIsCountedAsAnError();
 };

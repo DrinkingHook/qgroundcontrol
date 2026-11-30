@@ -1,12 +1,14 @@
 #pragma once
 
+#include <QtCore/QList>
 #include <QtCore/QObject>
 #include <QtCore/QQueue>
 #include <QtCore/QString>
+#include <QtCore/QStringList>
 
 #include "QGCMapTaskBase.h"
-#include "QGCTileCacheTypes.h"
 #include "QGCTile.h"
+#include "QGCTileCacheTypes.h"
 
 struct QGCCacheTile;
 class QGCCachedTileSet;
@@ -242,6 +244,43 @@ private:
 
 //-----------------------------------------------------------------------------
 
+/// Records a provider's data version. If its cached tiles belong to another one, deletes them and
+/// the provider's offline tile sets.
+class QGCUpdateDataVersionTask : public QGCMapTask
+{
+    Q_OBJECT
+
+public:
+    QGCUpdateDataVersionTask(const QString& type, const QString& version, QObject* parent = nullptr)
+        : QGCMapTask(TaskType::taskUpdateDataVersion, parent)
+        , m_type(type)
+        , m_version(version)
+    {}
+
+    ~QGCUpdateDataVersionTask() = default;
+
+    QString mapType() const { return m_type; }
+
+    QString version() const { return m_version; }
+
+    void setVersionUpdated(bool tilesDeleted, const QList<quint64>& deletedSetIDs, const QStringList& deletedSetNames)
+    {
+        emit versionUpdated(tilesDeleted, deletedSetIDs, deletedSetNames);
+    }
+
+signals:
+    /// @param tilesDeleted true if the cache held tiles of another version, now deleted
+    /// @param deletedSetIDs the offline tile sets of the provider, deleted too
+    /// @param deletedSetNames their names, in the same order
+    void versionUpdated(bool tilesDeleted, const QList<quint64>& deletedSetIDs, const QStringList& deletedSetNames);
+
+private:
+    const QString m_type;
+    const QString m_version;
+};
+
+//-----------------------------------------------------------------------------
+
 class QGCResetTask : public QGCMapTask
 {
     Q_OBJECT
@@ -320,6 +359,8 @@ public:
         emit actionCompleted();
     }
 
+    void setTilesLeftOut(quint64 count) { emit tilesLeftOut(count); }
+
     void setProgress(int percentage)
     {
         m_progress = percentage;
@@ -329,6 +370,8 @@ public:
 signals:
     void actionCompleted();
     void actionProgress(int percentage);
+    /// The import left out tiles whose data version the file does not record as this cache's
+    void tilesLeftOut(quint64 count);
 
 private:
     const QString m_path;

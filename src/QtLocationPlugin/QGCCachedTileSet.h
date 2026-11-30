@@ -10,6 +10,7 @@
 
 struct QGCTile;
 class QGCMapEngineManager;
+class TerrainDataMonitor;
 class QNetworkAccessManager;
 
 class QGCCachedTileSet : public QObject
@@ -17,6 +18,7 @@ class QGCCachedTileSet : public QObject
     Q_OBJECT
     Q_MOC_INCLUDE("QGCTile.h")
 
+    // clang-format off
     Q_PROPERTY(QString      name                READ    name                NOTIFY nameChanged)
     Q_PROPERTY(QString      mapTypeStr          READ    mapTypeStr          CONSTANT)
     Q_PROPERTY(double       topleftLon          READ    topleftLon          CONSTANT)
@@ -41,16 +43,25 @@ class QGCCachedTileSet : public QObject
     Q_PROPERTY(QDateTime    creationDate        READ    creationDate        CONSTANT)
     Q_PROPERTY(bool         complete            READ    complete            NOTIFY completeChanged)
     Q_PROPERTY(bool         defaultSet          READ    defaultSet          CONSTANT)
+    Q_PROPERTY(bool         elevation           READ    elevation           CONSTANT)
     Q_PROPERTY(quint64      id                  READ    id                  CONSTANT)
     Q_PROPERTY(bool         deleting            READ    deleting            NOTIFY deletingChanged)
     Q_PROPERTY(bool         downloading         READ    downloading         NOTIFY downloadingChanged)
     Q_PROPERTY(quint32      errorCount          READ    errorCount          NOTIFY errorCountChanged)
     Q_PROPERTY(QString      errorCountStr       READ    errorCountStr       NOTIFY errorCountChanged)
     Q_PROPERTY(bool         selected            READ    selected            WRITE  setSelected  NOTIFY selectedChanged)
+    // clang-format on
 
 public:
     explicit QGCCachedTileSet(const QString &name, QObject *parent = nullptr);
     ~QGCCachedTileSet();
+
+    /// The request that downloads a pending tile of an offline tile set. The tile carries its
+    /// provider's cache id, which is not the map id QtLocation requests go by.
+    static QNetworkRequest downloadRequest(const QGCTile& tile);
+
+    /// Saves a tile of this set that was downloaded. One that cannot be used is counted as an error.
+    void tileDownloaded(const QString& hash, QByteArray image);
 
     Q_INVOKABLE void createDownloadTask();
     Q_INVOKABLE void resumeDownloadTask();
@@ -85,13 +96,19 @@ public:
     const QString &type() const { return _type; }
     bool complete() const { return (_defaultSet || (_totalTileCount <= _savedTileCount)); }
     bool defaultSet() const { return _defaultSet; }
+
+    /// True if the set holds terrain elevation tiles, which are not pictures a map can show
+    bool elevation() const;
     bool deleting() const { return _deleting; }
     bool downloading() const { return _downloading; }
     quint32 errorCount() const { return _errorCount; }
     QString errorCountStr() const;
     bool selected() const { return _selected; }
 
-    void setManager(QGCMapEngineManager *mgr) { _manager = mgr; }
+    void setManager(QGCMapEngineManager* mgr) { _manager = mgr; }
+
+    /// For unit tests: the monitor to ask in place of TerrainDataMonitor::instance()
+    void setDataMonitor(TerrainDataMonitor* monitor) { _dataMonitor = monitor; }
     void setSelected(bool sel);
     void setName(const QString &name) { if (name != _name) { _name = name; emit nameChanged(); } }
 
@@ -138,7 +155,17 @@ private slots:
     void _networkReplyError(QNetworkReply::NetworkError error);
 
 private:
+    /// True if the download has to wait: tiles whose provider has a data version are not fetched
+    /// before that version is checked (TerrainDataMonitor). The download then goes on, or ends
+    /// if the check fails.
+    bool _awaitDataVersionCheck();
     void _prepareDownload();
+    /// For a reply that ends with no hash to take it off the list by: the download is done only
+    /// once no reply is listed
+    void _forgetReply(const QNetworkReply* reply);
+    /// A downloaded tile that cannot be saved: an error like one the network reports, so that the
+    /// download goes on and ends as incomplete
+    void _tileUnusable(const QString& hash);
     void _doneWithDownload();
 
     QString _name;
@@ -171,7 +198,10 @@ private:
     QMutex _repliesMutex;
     QQueue<QGCTile*> _tilesToDownload;
     QGCMapEngineManager *_manager = nullptr;
+    TerrainDataMonitor* _dataMonitor = nullptr;
     QNetworkAccessManager *_networkManager = nullptr;
 
     static constexpr int kTileBatchSize = 256;
+    /// Attribute of a tile's download request, read back from its reply: the tile's hash
+    static constexpr QNetworkRequest::Attribute kHashAttribute = QNetworkRequest::User;
 };

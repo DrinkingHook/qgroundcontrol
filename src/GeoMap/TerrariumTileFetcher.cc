@@ -28,18 +28,21 @@
 #include "QGCMapUrlEngine.h"
 #include "QGeoFileTileCacheQGC.h"
 #include "QGeoTileFetcherQGC.h"
+#include "TerrainDataMonitor.h"
 
 QGC_LOGGING_CATEGORY(GeoMapTerrariumTileFetcherLog, "GeoMap.TerrariumTileFetcher")
 QGC_LOGGING_CATEGORY(GeoMapTerrariumTileFetcherVerboseLog, "GeoMap.TerrariumTileFetcher.Verbose")
 
 static_assert(TerrariumTileFetcher::kMaxGridSize == PatchGeometry::kMaxGridSize,
               "fetcher grid cap must match the patch mesh cap");
+static_assert(TerrariumTileFetcher::kMaxTileZoom == QGCTerrainElevationProvider::kMaxZoom,
+              "fetcher top zoom must match the published pyramid");
 
 namespace {
 
 QString terrariumProviderType()
 {
-    return QString::fromLatin1(TerrariumElevationProvider::kProviderKey);
+    return QString::fromLatin1(QGCTerrainElevationProvider::kProviderKey);
 }
 
 /// Terrarium RGB decode at one pixel: height = (R*256 + G + B/256) - 32768 meters
@@ -141,13 +144,17 @@ QVarLengthArray<TileMath::TileKey, 4> anchorKeysFor(const TileMath::TileKey& fet
 
 }  // namespace
 
-TerrariumTileFetcher::TerrariumTileFetcher(QObject* parent, QNetworkAccessManager* networkManager)
-    : HeightSource(parent),
-      _networkManager(networkManager ? networkManager : new QNetworkAccessManager(this)),
-      _mapId(UrlFactory::getQtMapIdFromProviderType(terrariumProviderType()))
+TerrariumTileFetcher::TerrariumTileFetcher(QObject* parent, QNetworkAccessManager* networkManager,
+                                           TerrainDataMonitor* dataMonitor)
+    : HeightSource(parent)
+    , _networkManager(networkManager ? networkManager : new QNetworkAccessManager(this))
+    , _dataMonitor(dataMonitor ? dataMonitor : TerrainDataMonitor::instance())
+    , _mapId(UrlFactory::getQtMapIdFromProviderType(terrariumProviderType()))
 {
     // Only a QtLocation map initializes the shared tile cache on its own
     getQGCMapEngine()->ensureInitialized();
+
+    connect(_dataMonitor, &TerrainDataMonitor::dataVersionChanged, this, &TerrariumTileFetcher::sourceDataReplaced);
 }
 
 int TerrariumTileFetcher::requestPatchHeights(const TileMath::TileKey& key, int gridSize)
@@ -331,6 +338,25 @@ void TerrariumTileFetcher::_fetchFromNetwork(const TileMath::TileKey& fetchKey)
 {
     if (_activeReplies.contains(fetchKey)) {
         return;  // a reply is already in flight for this tile
+    }
+    if (!_dataMonitor->versionChecked()) {
+        // The cache would take the tile for one of the version it has recorded
+        if (_awaitingVersionCheck.contains(fetchKey)) {
+            return;
+        }
+        _awaitingVersionCheck.insert(fetchKey);
+        _dataMonitor->whenVersionChecked(this, [this, fetchKey](bool versionChecked) {
+            _awaitingVersionCheck.remove(fetchKey);
+            if (!_fetchInFlight(fetchKey)) {
+                return;  // all interest cancelled
+            }
+            if (versionChecked) {
+                _fetchFromNetwork(fetchKey);
+            } else {
+                _failAll(fetchKey, QStringLiteral("terrain data version could not be checked"));
+            }
+        });
+        return;
     }
     const QNetworkRequest request =
         QGeoTileFetcherQGC::getNetworkRequest(_mapId, fetchKey.x, fetchKey.y, fetchKey.zoom);

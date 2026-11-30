@@ -28,6 +28,24 @@ The red count of critical messages on the **Flight Status** indicator is replace
 It combines unread vehicle messages, health and arming checks, and an incomplete pre-flight checklist, so it stays shown until those issues are resolved, not just until messages are marked read.
 See [Flight Status Badges](../fly_view/fly_view_toolbar.md#flight-status-badges) for details.
 
+## Maps
+
+### iOS: Clear the Map Cache After Updating
+
+Map tiles cached by V5.1 on iOS are stored under different map type numbers than this version uses.
+After updating, the map can show tiles of a different map type than the one selected, and offline tile sets are listed under the wrong map type.
+Terrain elevation is not affected.
+
+To fix this, delete the cache once: in **Application Settings > Maps**, under **Offline Maps**, open **Default Tile Set** and press **Delete**.
+This also deletes the tile sets you created, so download those again afterwards.
+See [Maps](../settings_view/maps.md#offline-maps) for details. Other platforms are not affected.
+
+### Offline Elevation Sets Hold QGroundControl's Terrain
+
+**Fetch elevation data** in a new offline tile set now downloads QGroundControl's own terrain tiles, which the GeoMap engine renders from when offline.
+Mission planning does not read these tiles yet, so a new elevation tile set no longer gives planning its terrain heights offline. Elevation tile sets created by earlier versions still do.
+See [Offline Terrain Elevation](../settings_view/maps.md#offline-terrain-elevation) for details.
+
 ## Telemetry Logs
 
 ### Log Files Named for Flight Start

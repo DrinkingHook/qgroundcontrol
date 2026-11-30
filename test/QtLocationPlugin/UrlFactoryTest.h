@@ -15,10 +15,10 @@ private slots:
     void _testMapIdFromEmptyType();
     void _testMapIdFromInvalidType();
     void _testProviderTypeFromInvalidId();
-    void _testHashFromProviderTypeValid();
-    void _testProviderTypeFromHashRoundtrip();
-    void _testHashFromInvalidType();
-    void _testProviderTypeFromInvalidHash();
+    void _testCacheIdsArePermanent();
+    void _testProviderTypeFromCacheIdRoundtrip();
+    void _testCacheIdFromInvalidType();
+    void _testProviderTypeFromInvalidCacheId();
     void _testGetTileHashFormat();
     void _testTileHashToTypeRoundtrip();
     void _testTileHashToTypeInvalid();
@@ -38,9 +38,7 @@ private slots:
     void _testCopernicusLong2tileX();
     void _testCopernicusLat2tileY();
     void _testCopernicusTileCount();
-    void _testTerrariumRegistered();
-    void _testTerrariumTileURL();
-    void _testTerrariumNotUserSelectable();
+    void _testQGCTerrainProvider();
     void _testGetTileCountValid();
     void _testGetTileCountInvalidType();
     void _testGetTileCountZoomClamped();

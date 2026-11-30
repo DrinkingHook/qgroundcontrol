@@ -52,27 +52,38 @@ private:
     const QString _mapUrl = QString(kProviderURL) + QStringLiteral("/api/v1/carpet?points=%1,%2,%3,%4");
 };
 
-/// \brief AWS Open Data Terrain Tiles (Mapzen/Tilezen terrarium encoding).
-/// Standard slippy z/x/y PNG tiles, zooms 0-15; height = (R*256 + G + B/256) - 32768 meters.
-/// GeoMap-only: not user selectable, so the shared terrain pipeline never sees it.
-/// Attribution (required when surfaced in UI): Terrain Tiles by Mapzen/Tilezen —
-/// SRTM (NASA), 3DEP (USGS), GMTED2010 (USGS), ETOPO1 (NOAA), and other sources.
-/// https://registry.opendata.aws/terrain-tiles/
-class TerrariumElevationProvider : public ElevationProvider
+/// \brief QGC's own terrain pyramid: Copernicus GLO-30 (GLO-90 where GLO-30 has no cell) as
+/// terrarium PNG tiles, zooms 0-13, built by tools/terrain (see its README).
+/// The tiles are updated in place when the generator is fixed. tilejson.json carries the data
+/// version, which TerrainDataMonitor follows to discard cached tiles that were replaced.
+/// Standard slippy z/x/y tiles; height = (R*256 + G + B/256) - 32768 meters.
+/// GeoMap renders from it, and the elevation of an offline tile set is this provider's tiles at
+/// every zoom. Not user selectable: the shared terrain pipeline cannot decode terrarium tiles yet.
+class QGCTerrainElevationProvider : public ElevationProvider
 {
 public:
-    TerrariumElevationProvider()
+    QGCTerrainElevationProvider()
         : ElevationProvider(kProviderKey, kProviderURL, QStringLiteral("png"), kAvgElevSize, MapProvider::TerrainMap)
     {}
 
-    /// Tiles are stored as-is: the terrarium PNG is already the cache format
-    QByteArray serialize(const QByteArray& image) const final { return image; }
+    /// Tiles are stored as-is: the terrarium PNG is already the cache format. A body that does not
+    /// decode to a tile, such as the sign-in page of a captive portal or a truncated transfer, is
+    /// refused: GeoMap could not use it.
+    QByteArray serialize(const QByteArray& image) const final;
 
     bool isUserSelectable() const final { return false; }
 
-    static constexpr const char* kProviderKey = "Terrarium";
-    static constexpr const char* kProviderURL = "https://s3.amazonaws.com/elevation-tiles-prod";
-    static constexpr quint32 kAvgElevSize = 45000;
+    bool hasDataVersion() const final { return true; }
+
+    static constexpr const char* kProviderKey = "QGC Terrain";
+    static constexpr const char* kProviderURL = "https://terrain.assets.qgroundcontrol.com";
+    static constexpr const char* kTileJsonURL = "https://terrain.assets.qgroundcontrol.com/tilejson.json";
+    static constexpr int kMaxZoom = 13;
+    static constexpr int kTileSizePixels = 256;
+    /// Mean tile size of an offline tile set over land: zoom 13 tiles averaged 45 KB at 60 places
+    /// worldwide, and the lower zooms are larger. The mean of the whole pyramid is a quarter of
+    /// that, most of its tiles being sea tiles of 757 bytes.
+    static constexpr quint32 kAvgElevSize = 48000;
 
 private:
     QString _getURL(int x, int y, int zoom) const final;

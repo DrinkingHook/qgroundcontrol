@@ -1,9 +1,11 @@
 #include "ElevationMapProvider.h"
-#include "QGCTileSet.h"
-#include "TerrainTileCopernicus.h"
 
 #include <QtCore/QDir>
 #include <QtCore/QTemporaryFile>
+#include <QtGui/QImage>
+
+#include "QGCTileSet.h"
+#include "TerrainTileCopernicus.h"
 
 int CopernicusElevationProvider::long2tileX(double lon, int z) const
 {
@@ -53,7 +55,15 @@ QByteArray CopernicusElevationProvider::serialize(const QByteArray &image) const
     return TerrainTileCopernicus::serializeFromData(image);
 }
 
-QString TerrariumElevationProvider::_getURL(int x, int y, int zoom) const
+QByteArray QGCTerrainElevationProvider::serialize(const QByteArray& image) const
+{
+    QImage tile;
+    const bool usable =
+        tile.loadFromData(image, "PNG") && (tile.width() == kTileSizePixels) && (tile.height() == kTileSizePixels);
+    return usable ? image : QByteArray();
+}
+
+QString QGCTerrainElevationProvider::_getURL(int x, int y, int zoom) const
 {
     return QStringLiteral("%1/terrarium/%2/%3/%4.png").arg(kProviderURL).arg(zoom).arg(x).arg(y);
 }

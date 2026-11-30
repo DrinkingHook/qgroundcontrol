@@ -17,6 +17,16 @@ Download map tiles for use without an internet connection. You can create multip
 - **Import** — load a previously exported tile set file (append to or replace existing tiles)
 - **Export** — save selected tile sets to a file for transfer to another device
 
+### Offline Terrain Elevation
+
+With **Fetch elevation data** checked, **Add New Set** creates a second tile set, named after the first with "Elevation" appended. It holds QGroundControl's own terrain tiles for the area at every zoom level (0 to 13). Tiles over land average about 48 KB, so a 50 × 50 km area is roughly 7 to 20 MB, depending on latitude and terrain.
+
+- The [GeoMap engine](../fly_view/geoview.md) renders its terrain from these tiles when there is no internet connection.
+- Mission planning does not read them yet. It takes terrain heights from the **Elevation Provider** above, which are available offline only where they were fetched while online, or are in an elevation tile set created by an earlier version.
+- QGroundControl checks the version of its terrain data when it starts. A new version is published only to correct an error in the data. When that happens, cached terrain of the old version is removed, along with every elevation tile set, and a message names them. Nothing is downloaded again automatically: create those tile sets again, which needs an internet connection.
+- Terrain is not downloaded until that check has succeeded. If QGroundControl started without an internet connection, the check is made again when terrain is next needed.
+- **Import** takes terrain tiles only from a file that records the same terrain data version as this installation has. Otherwise the terrain is left out, because it could hold errors that have since been corrected, and QGroundControl reports how many tiles were left out. An installation that has not yet checked the terrain data version has none, so it leaves out all imported terrain. Download the terrain of those areas again.
+
 ## Tokens
 
 API tokens for accessing additional map providers:

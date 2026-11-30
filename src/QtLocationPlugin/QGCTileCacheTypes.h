@@ -20,6 +20,12 @@ struct TileSetRecord {
     quint64 date = 0;
 };
 
+struct DeletedTileSet
+{
+    quint64 setID = 0;
+    QString name;
+};
+
 struct TotalsResult {
     quint32 totalCount = 0;
     quint64 totalSize = 0;
@@ -38,6 +44,9 @@ struct SetTotalsResult {
 struct DatabaseResult {
     bool success = false;
     QString errorString;
+    /// Import only: tiles left out because the file does not record this cache's data version
+    /// for them
+    quint64 tilesLeftOut = 0;
 };
 
 using ProgressCallback = std::function<void(int)>;

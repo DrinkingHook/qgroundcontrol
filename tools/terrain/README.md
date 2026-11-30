@@ -32,9 +32,10 @@ URL; see [Required QGC Client Changes](#required-qgc-client-changes).
 
 ## Required QGC Client Changes
 
-None of these exist yet: QGC still reads Tilezen (`TerrariumElevationProvider::kProviderURL` in
-`src/QtLocationPlugin/Providers/ElevationMapProvider.h`). They must ship together with the URL
-switch, otherwise fixes published here never reach users.
+QGC still reads Tilezen (`TerrariumElevationProvider::kProviderURL` in
+`src/QtLocationPlugin/Providers/ElevationMapProvider.h`). Items 2 and 3 exist, but nothing
+fetches tiles through them yet. The rest must ship together with the URL switch, otherwise fixes
+published here never reach users.
 
 1. **URL and zoom.** Point the provider at
    `https://terrain.assets.qgroundcontrol.com/terrarium/{z}/{x}/{y}.png` and lower
@@ -45,26 +46,46 @@ switch, otherwise fixes published here never reach users.
    cache size limit evicts them. Reusing the `Terrarium` provider key would mix users' cached
    Tilezen tiles with these. Give the new source its own provider key, or clear the old one's
    tiles on upgrade.
+   - Done: `QGCTerrainElevationProvider`, key `QGC Terrain`. It is the last entry of
+     `UrlFactory::_providers` because a provider's id in the cache is its position in that list:
+     one inserted earlier, or one removed before it, would relabel the tiles users already have.
 3. **Follow the data version, and tell the user.** Tiles are updated in place when a generator
    bug is fixed (see [Publishing and Updates](#publishing-and-updates)), and the tile cache
-   would otherwise keep the old ones indefinitely.
-   - Fetch `tilejson.json` at startup and again periodically while running (it is cached for
-     five minutes), so long sessions see an update too.
-   - If its `version` differs from the version last stored in settings, delete this provider's
-     cached tiles, then store the new version. Store it only after the cache is cleared. On the
-     first run (no stored version) just store it.
-   - Never discard tiles silently: show the `notice` text (`{"severity", "text"}`). An `info`
-     notice can be a non-blocking message; a `critical` one must stay until the user
-     acknowledges it, because data that already left the cache (saved plans with terrain
-     altitudes, missions on a vehicle, vehicle SD card terrain) is not fixed by re-downloading.
-     If a newer version arrives without a notice, still say that terrain data was updated.
+   would otherwise keep the old ones indefinitely. A new version is published only to correct
+   an error, so a client treats every version change as one.
+   - Fetch `tilejson.json` once, at startup. Fetch no tile from the network before that check
+     has succeeded: the cache would take it for a tile of the version it has recorded. Cached
+     tiles are used all the while. If the check fails, try again when a tile is next needed
+     from the network, not on a timer: a ground station does not run for days.
+   - Keep the version the cached tiles belong to in the tile cache database, with the tiles,
+     not in the application settings: settings can be cleared on their own, after which stale
+     tiles would pass for current ones. If the published `version` differs, delete this
+     provider's cached tiles and its offline tile sets, and record the new
+     version in one transaction. Download nothing again in their place: the user decides what
+     to fetch anew. With no recorded version, just record it.
+   - Never discard tiles silently: show the `notice` text in a dialog that stays until the
+     user acknowledges it, because data that already left the cache (saved plans with terrain
+     altitudes, missions on a vehicle, vehicle SD card terrain) is not fixed by deleting tiles.
+     If a newer version arrives without a notice, still say that terrain data was corrected.
    - If the fetch fails, keep the cache and the stored version. Users flying offline keep the
      old tiles until QGC next starts online.
+   - Take terrain from an imported tile cache only if it records the same version as this
+     cache does. Otherwise leave it out and say how many tiles were left out. An export
+     records the version of the terrain it holds.
+   - Done: `TerrainDataMonitor` (`src/Terrain`) and `QGCTileCacheDatabase::updateDataVersion`
+     (table `DataVersions`). Only if tiles were deleted does the user see the dialog: a user
+     with no terrain downloaded is told nothing. QGC words the dialog itself (an error was
+     corrected, downloaded terrain and the named offline tile sets were removed, plans and
+     vehicle terrain are not fixed) and quotes the notice text after "What changed:", so a
+     notice need only say what was wrong and anything particular to it that users must do.
 4. **403 is a failure, not ocean.** Every key exists in a full upload, and missing keys return
    403 (not 404) because CloudFront cannot list the bucket. A 403 must not be cached or decoded
    as sea level.
-5. **Attribution.** Show the Copernicus notice (`tilejson.json` `attribution`, or
-   `ATTRIBUTION.txt`) wherever this terrain is surfaced, replacing the Tilezen attribution.
+5. **Attribution.** In the user guide, where GeoMap's terrain is credited today
+   (`docs/en/qgc-user-guide/fly_view/geoview.md`): replace the Tilezen credit there with the
+   Copernicus notice (`tilejson.json` `attribution`, or `ATTRIBUTION.txt`) when GeoMap switches.
+   There is no in-app credit unless the licence review asks for one (see
+   [Open Items](#open-items)).
 6. **Vertical datum.** Heights are above EGM2008 (`vertical_datum` in `tilejson.json`). Anything
    that compares them with vehicle or GPS altitudes must use the same datum.
 7. **Vehicle terrain (planned, [#15252](https://github.com/mavlink/qgroundcontrol/issues/15252)).**
@@ -256,16 +277,48 @@ Before anything is uploaded to production, `upload` also refuses:
   the overviews, so every tile was checked after the last change.
 
 **Data version:** `MAJOR.MINOR.PATCH` in TileJSON's `version` field, compared numerically. QGC
-only checks it for equality. Format changes are not updates (see
+only checks it for equality, once at startup. Format changes are not updates (see
 [Design Decisions](#design-decisions)).
 
+**Every production upload costs every user their downloaded terrain.** QGC treats a version
+change as the correction of an error: it deletes its cached tiles and the offline tile sets that
+hold them, and downloads nothing again by itself. Publish only to correct an error, not for a
+routine improvement.
+
 **Notice:** production uploads require `--notice TEXT`, which QGC shows when it discards its
-cached tiles for the new version. `--notice-severity critical` is for errors users must act on:
-say what was wrong, where and since when, and what to do (re-plan terrain-following missions;
-ArduPilot users clear `/APM/TERRAIN`, since updated tiles never replace vehicle terrain caches).
-The default `info` is for routine improvements. Each upload replaces the notice, so a client
-that skips a release never sees the skipped notice: restate any guidance users must still act
-on in later critical notices.
+cached tiles for the new version. Say what was wrong, where and since when, and what to do
+(re-plan terrain-following missions; ArduPilot users clear `/APM/TERRAIN`, since updated tiles
+never replace vehicle terrain caches). Each upload replaces the notice, so a client that skips a
+release never sees the skipped notice: restate any guidance users must still act on in later
+notices.
+
+**After an upload**, two checks cover what the steps above take on trust:
+
+- `verify-upload` (`--production` or `--prefix NAME`) compares every tile of the local build
+  with the bucket. `aws s3 sync` exiting with 0 is otherwise the only word that the bucket holds
+  the build. It lists each `<zoom>/<x>` directory, `--workers` at once (default 16), each in
+  its own process, and compares each tile's MD5 with the object's ETag, which for these
+  single-part uploads is the MD5 of what S3 stored. It exits nonzero if a tile is missing or
+  different, a directory could not be compared, or the build has no tiles. Objects the build
+  does not have are counted but do not fail it, including any nested below a tile directory:
+  without `--mirror`, a test prefix keeps the tiles of earlier uploads. Run
+  it before the instance and its build are gone. It has not been timed on a full build: on a
+  laptop, 16 workers listed about 40,000 objects a second and 8 hashed about 26,000 tiles a
+  second, which puts a full tree near an hour. Hashing in threads was slower than in one.
+- `fetch` downloads the z13 tiles of jobs through CloudFront into a directory of its own
+  (`--sample-jobs N` random land jobs, or `--job Z/X/Y`), which `validate` then reads like a
+  build. This is the only check of what clients receive, and it needs no local build. A job is
+  marked only when all 256 of its tiles arrived, and is downloaded again on every run, since
+  its tiles may have been republished. The directory records where it was fetched from
+  (`_fetched_from`); one holding other tiles, generated or fetched from another prefix, is
+  refused, and `generate` refuses a fetched directory. Fetching named jobs needs none of the
+  `terrain` group's packages; sampling and `validate` do.
+
+The first publication (1.0.0, November 2026) had 89,478,485 objects, a complete z0–z13
+pyramid with none missing. A fetched sample of 200 land jobs matched the source (80,000 pixels,
+worst job mean 0.09 m) and failed the ArduPilot comparison in two Antarctic jobs, both
+[expected differences](#expected-differences-between-datasets): an ice shelf, and an offset fit
+on nearly flat ice.
 
 **Publishing a fix:**
 
@@ -275,7 +328,8 @@ on in later critical notices.
 3. `diff` the new build against the previous one to confirm the fix changed only what it should
    (see [Comparing Builds](#comparing-builds)).
 4. Upload to a test prefix and inspect it, then `upload --production` with a higher
-   `--data-version` and a `critical` notice.
+   `--data-version` and a notice.
+5. `verify-upload --production`, then `fetch` and `validate` a random sample and the fixed jobs.
 
 Missing keys return **403**, not 404: CloudFront's access to the bucket excludes listing.
 
@@ -288,15 +342,16 @@ Missing keys return **403**, not 404: CloudFront's access to the bucket excludes
 | [`copernicus.py`](copernicus.py) | Cell naming, tile lists, GLO-30/GLO-90 cell map, cell selection |
 | [`terrarium.py`](terrarium.py) | Terrarium encode/decode, 0.25 m rounding, height averaging, PNG I/O |
 | [`generate.py`](generate.py) | Per-lattice grids, void fill, warp, pyramid, overviews, process pool |
-| [`jobs.py`](jobs.py) | Tile paths (`TILES_DIR`), job done markers and failure records, progress lines, bounded job scheduling and validation job selection (pure Python) |
+| [`jobs.py`](jobs.py) | Tile paths (`TILES_DIR`), job done markers and failure records, progress lines, the spawned process pool, bounded job scheduling and validation job selection (pure Python) |
 | [`validate.py`](validate.py) | Source, ArduPilot and Tilezen checks, their pass/fail thresholds, per-job worker pool |
 | [`check.py`](check.py) | Whole-build check of every tile: structure, seams, height jumps |
 | [`compare.py`](compare.py) | Tile-by-tile comparison of two builds |
 | [`stats.py`](stats.py) | Tile count and size report per zoom |
 | [`ardupilot.py`](ardupilot.py) | Independent numpy reader for ArduPilot's SRTM1 `.hgt` cells |
 | [`metadata.py`](metadata.py) | `tilejson.json` and `ATTRIBUTION.txt` contents |
-| [`upload.py`](upload.py) | `aws` commands for tile sync, CloudFront invalidation and metadata; cache policy |
-| [`cli.py`](cli.py) | `generate`, `overviews`, `validate`, `stats`, `check`, `diff`, `upload` subcommands |
+| [`upload.py`](upload.py) | `aws` commands for tile sync, CloudFront invalidation and metadata; cache policy; comparison of the build with the bucket |
+| [`published.py`](published.py) | Download of published jobs for validation (pure Python) |
+| [`cli.py`](cli.py) | `generate`, `overviews`, `validate`, `stats`, `check`, `diff`, `upload`, `verify-upload`, `fetch` subcommands |
 
 ## Safeguards Against Known Terrain Bugs
 
@@ -316,8 +371,9 @@ pipeline handles it, plus one class this pipeline had itself (the antimeridian):
 ## Validation
 
 `terrain_tiles.py validate` checks completed jobs and exits nonzero on any problem. Run it on
-the sample areas before a global run, and on a random sample of jobs before uploading to
-production:
+the sample areas before a global run, on a random sample of jobs before uploading to
+production, and on a `fetch`ed sample of the published tiles after it (see
+[Publishing and Updates](#publishing-and-updates)):
 
 - No option validates every completed job; `--sample-jobs N` validates N random land jobs
   (reproducible with `--seed`; ocean jobs have nothing to compare); `--job Z/X/Y` (repeatable)
@@ -428,6 +484,14 @@ regenerating.
   AW3D30 on up to 3.3% of gentle land above 5,000 m near Everest (radar penetration into snow,
   glacier change, AW3D30 void fill), but under 0.2% below 5,000 m. Hence the 5% limit for
   too-low pixels; real failures are far above it.
+- **Sea level on Antarctic ice shelves.** Copernicus gives 0 m over parts of floating ice
+  shelves where AW3D30 has the ice surface. In job 9/126/408 (72.5°S 91°W) that is 2.4% of
+  AW3D30's land, typically 17 m and at most 64 m high, which fails the land-as-sea limit. The
+  tiles there match the source to 0.12 m, so only another source could change it. How much of
+  the Antarctic coast this covers has not been measured.
+- **An offset over the limit on flat ice.** Job 9/234/408 (72.5°S 15°W) fits a 50 m offset
+  while its heights agree with AW3D30 (median −1.5 m, 99% within 11 m): the surface slopes
+  0.12 m per pixel, too little for the fit to mean much.
 
 Run against tiles from the first version of this pipeline, which treated GLO-30's missing cells
 as ocean, the validator flagged the Aragats job: 97.6% of its land written as sea.
@@ -531,7 +595,10 @@ PUT fees and ~400 GB.
 
 [`../tests/test_terrain.py`](../tests/test_terrain.py) (stdlib only) covers tile math, cell
 naming and selection, GLO-90 gap filling in the cell map, bounded job scheduling, the CLI's
-argument checks, and the upload targets, cache policy, publish order and production checks;
+argument checks, the upload targets, cache policy, publish order and production checks, the
+comparison of a build with the bucket (missing, changed and extra objects, a failed listing),
+and the fetch of published jobs (marked only when complete, downloaded again on a rerun,
+refused where other tiles are);
 [`../tests/test_net.py`](../tests/test_net.py) covers the download retry policy. [`../tests/test_terrain_pipeline.py`](../tests/test_terrain_pipeline.py) needs the
 `terrain` group and skips without it. Its core tests write small synthetic Copernicus-style
 cells holding a **linear height ramp** in lon/lat: bilinear interpolation reproduces a linear
@@ -599,6 +666,9 @@ $TT check --out build/terrain                         # Every tile; required for
 $TT diff --out build/terrain --against build/terrain-previous --list changed.txt
 $TT upload --out build/terrain --prefix validation --data-version 0.1.0 --profile qgc-terrain --dryrun
 $TT upload --out build/terrain --production --data-version 1.0.0 --notice "Initial terrain data" --profile qgc-terrain --dryrun
+$TT verify-upload --out build/terrain --production --profile qgc-terrain   # Is the build in the bucket?
+$TT fetch --out build/published --sample-jobs 200                          # What clients get
+$TT validate --out build/published --workers 8
 ```
 
 - Run the global `generate --all` on EC2. From us-west-2 a land job's source reads and warp

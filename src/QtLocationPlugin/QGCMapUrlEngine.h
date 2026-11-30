@@ -1,13 +1,14 @@
 #pragma once
 
+#include <array>
+#include <memory>
+
 #include <QtCore/QByteArrayView>
 #include <QtCore/QList>
 #include <QtCore/QString>
 #include <QtCore/QStringList>
 #include <QtCore/QStringView>
 #include <QtCore/QUrl>
-
-#include <memory>
 
 #include "QGCTileSet.h"
 
@@ -35,19 +36,35 @@ public:
                             QStringView mapType);
 
     static const QList<std::shared_ptr<const MapProvider>>& getProviders() { return _providers; }
+
+    /// Cache ids of providers that were removed. The tile cache deletes their tiles.
+    /// 41: Tilezen terrarium elevation
+    static constexpr std::array<int, 1> kRetiredCacheIds = {41};
+
     static QStringList getElevationProviderTypes();
     static QStringList getProviderTypes();
     static int getQtMapIdFromProviderType(QStringView type);
     static QString getProviderTypeFromQtMapId(int qtMapId);
     static std::shared_ptr<const MapProvider> getMapProviderFromQtMapId(int qtMapId);
     static std::shared_ptr<const MapProvider> getMapProviderFromProviderType(QStringView type);
-    static QString providerTypeFromHash(int hash);
+    static QString providerTypeFromCacheId(int cacheId);
 
-    static int hashFromProviderType(QStringView type);
+    /// The provider's permanent cache id (MapProvider::cacheId). The tile cache stores it as the
+    /// provider of each tile, and it is the first ten digits of every tile hash.
+    static int cacheIdFromProviderType(QStringView type);
     static QString tileHashToType(QStringView tileHash);
     static QString getTileHash(QStringView type, int x, int y, int z);
 
+    /// Digits of the fields of a tile hash, which follow each other as cache id, x, y, zoom.
+    /// Every tile cache stores the hashes of its tiles, so the layout is permanent.
+    static constexpr int kHashCacheIdDigits = 10;
+    static constexpr int kHashXYDigits = 8;
+    static constexpr int kHashZoomDigits = 3;
+
 private:
+    template <typename Provider>
+    static std::shared_ptr<const MapProvider> _provider(int cacheId);
+
     static const QList<std::shared_ptr<const MapProvider>> _providers;
 };
 
