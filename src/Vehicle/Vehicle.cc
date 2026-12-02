@@ -56,7 +56,6 @@
 #include "SysStatusSensorInfo.h"
 #include "TerrainFactGroup.h"
 #include "TerrainProtocolHandler.h"
-#include "TerrainQuery.h"
 #include "TerrainQueryCoordinator.h"
 #include "TrajectoryPoints.h"
 #include "VehicleClockFactGroup.h"
@@ -3402,9 +3401,9 @@ int32_t Vehicle::getMessageRate(uint8_t compId, uint16_t msgId)
     return _messageIntervalManager->getMessageRate(compId, msgId);
 }
 
-void Vehicle::setMessageRate(uint8_t compId, uint16_t msgId, int32_t rate)
+void Vehicle::setMessageRate(uint8_t compId, uint16_t msgId, int32_t rate, bool retryRefused)
 {
-    _messageIntervalManager->setMessageRate(compId, msgId, rate);
+    _messageIntervalManager->setMessageRate(compId, msgId, rate, retryRefused);
 }
 
 QVariant Vehicle::expandedToolbarIndicatorSource(const QString& indicatorName)

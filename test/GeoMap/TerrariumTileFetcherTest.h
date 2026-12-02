@@ -1,5 +1,7 @@
 #pragma once
 
+#include <memory>
+
 #include "ScriptedTerrainDataMonitor.h"
 #include "TerrainTest.h"
 
@@ -27,6 +29,9 @@ private slots:
     void _duplicateRequestsShareOneFetch();
     void _cancelOneWaiterKeepsSharedFetchAlive();
     void _cancelDestroysAbortedReply();
+    void _cancelledFetchDoesNotReachTheNetwork_data();
+    void _cancelledFetchDoesNotReachTheNetwork();
+    void _downloadsDoNotWaitTheirTurn();
     void _staleCancelledReplyDoesNotFailNewRequest();
     void _tileRequestPopulatesField();
     void _deepZoomTileRequestFetchesAncestor();
@@ -44,11 +49,16 @@ private:
     /// A monitor whose check succeeded, as some time after startup: the network may be used
     ScriptedTerrainDataMonitor* _checkedDataMonitor()
     {
-        if (!_dataMonitor.versionChecked()) {
-            _dataMonitor.succeedCheck();
+        if (!_dataMonitor) {
+            _dataMonitor = std::make_unique<ScriptedTerrainDataMonitor>();
         }
-        return &_dataMonitor;
+        if (!_dataMonitor->versionChecked()) {
+            _dataMonitor->succeedCheck();
+        }
+        return _dataMonitor.get();
     }
 
-    ScriptedTerrainDataMonitor _dataMonitor;
+    // Created on first use: test classes are constructed before the application, which the monitor's
+    // network manager needs
+    std::unique_ptr<ScriptedTerrainDataMonitor> _dataMonitor;
 };

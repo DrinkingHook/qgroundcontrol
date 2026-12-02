@@ -163,12 +163,6 @@ void PlanPanelUITest::_startPlanPanel(bool geoMapEngine)
     if (QTest::currentTestFailed())
         return;
 
-    // Without an RHI backend the GeoMap View3D warns when it renders
-    if (geoMapEngine) {
-        const std::optional<bool> rhiBased = expectSoftwareBackendWarnings(/*strict*/ false);
-        QVERIFY2(rhiBased.has_value(), "No renderer interface on the main window");
-    }
-
     _openPlanView();
 }
 
@@ -346,8 +340,8 @@ void PlanPanelUITest::_testEmptyPlanStartsOnPlanTab()
     verifyVisibility(QStringLiteral("planPanel_homeAltitude"), false, QStringLiteral("no altitude field by default"));
     QObject* const settingsItem = _missionController()->visualItems()->get(0);
     QVERIFY(settingsItem);
-    QVERIFY(QMetaObject::invokeMethod(settingsItem, "_terrainDataReceived", Q_ARG(bool, false),
-                                      Q_ARG(QList<double>, QList<double>())));
+    QVERIFY(
+        QMetaObject::invokeMethod(settingsItem, "_terrainHeightsReceived", Q_ARG(TerrainHeights, TerrainHeights())));
     verifyVisibility(QStringLiteral("planPanel_homeAltitude"), true,
                      QStringLiteral("altitude field after a failed terrain query"));
     QCOMPARE(_currentTab(), QStringLiteral("plan"));
@@ -1434,14 +1428,14 @@ void PlanPanelUITest::_testGeoMapTerrainRelativeDragKeepsTheMarkerUnderTheCursor
     // answering it has no debug hills and would take the marker off them, so that answer is dropped: the marker
     // is checked where the drag left it, at its height above the hills. The marker is usually there before an
     // answer arrives, so the slot is looked up first: the invoke alone would rarely notice that it is gone
-    QVERIFY2(!waypoint || waypoint->metaObject()->indexOfSlot("_terrainDataReceived(bool,QList<double>)") != -1,
-             "VisualMissionItem has no _terrainDataReceived(bool, QList<double>) slot to drop the terrain answer");
+    QVERIFY2(!waypoint || waypoint->metaObject()->indexOfSlot("_terrainHeightsReceived(TerrainHeights)") != -1,
+             "VisualMissionItem has no _terrainHeightsReceived(TerrainHeights) slot to drop the terrain answer");
     QPoint end;
     bool terrainAnswerDropped = true;
     const auto markerUnderCursor = [&] {
         if (waypoint && !qIsNaN(waypoint->amslEntryAlt())) {
-            terrainAnswerDropped = QMetaObject::invokeMethod(waypoint, "_terrainDataReceived", Q_ARG(bool, false),
-                                                             Q_ARG(QList<double>, QList<double>()));
+            terrainAnswerDropped =
+                QMetaObject::invokeMethod(waypoint, "_terrainHeightsReceived", Q_ARG(TerrainHeights, TerrainHeights()));
         }
         end = markerPoint();
         // A failed invoke ends the wait: it is reported below
@@ -1453,7 +1447,7 @@ void PlanPanelUITest::_testGeoMapTerrainRelativeDragKeepsTheMarkerUnderTheCursor
                             .arg(end.y())
                             .arg(start.x() + delta.x())
                             .arg(start.y() + delta.y())));
-    QVERIFY2(terrainAnswerDropped, "VisualMissionItem::_terrainDataReceived(bool, QList<double>) could not be invoked");
+    QVERIFY2(terrainAnswerDropped, "VisualMissionItem::_terrainHeightsReceived(TerrainHeights) could not be invoked");
 }
 
 void PlanPanelUITest::_testGeoMapMarkerShowsWhileTerrainAltitudePending()
@@ -1506,8 +1500,7 @@ void PlanPanelUITest::_testGeoMapMarkerShowsWhileTerrainAltitudePending()
         "The direction arrows are not shown once the terrain altitudes are known");
 
     // Back to waiting on the terrain query
-    QVERIFY(QMetaObject::invokeMethod(waypoint, "_terrainDataReceived", Q_ARG(bool, false),
-                                      Q_ARG(QList<double>, QList<double>())));
+    QVERIFY(QMetaObject::invokeMethod(waypoint, "_terrainHeightsReceived", Q_ARG(TerrainHeights, TerrainHeights())));
     QVERIFY2(qIsNaN(waypoint->property("amslEntryAlt").toDouble()), "The waypoint must be waiting on terrain data");
     QVERIFY2(waitForCondition([&] { return arrowsVisible(false); }, 3000, QStringLiteral("direction arrows hidden")),
              "The direction arrows are not hidden while a terrain altitude is pending");
@@ -2005,8 +1998,6 @@ void PlanPanelUITest::_testGeoMapDoesNotRecenterOnOffscreenVehicleInPlanView()
     runWithMockLink(
         [] { return MockLink::startPX4MockLink(); },
         [this](QPointer<MockLink>, Vehicle* vehicle) {
-            QVERIFY2(expectSoftwareBackendWarnings(/*strict*/ false).has_value(),
-                     "No renderer interface on the main window");
             _openPlanView();
             if (QTest::currentTestFailed())
                 return;

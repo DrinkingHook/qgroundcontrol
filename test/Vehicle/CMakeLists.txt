@@ -34,6 +34,8 @@ target_sources(
         MAVLinkLogManagerTest.h
         MavCommandQueueReentrancyTest.cc
         MavCommandQueueReentrancyTest.h
+        MessageIntervalManagerTest.cc
+        MessageIntervalManagerTest.h
         MultiVehicleManagerTest.cc
         MultiVehicleManagerTest.h
         PX4CalibrationStatusTextTest.cc
@@ -60,12 +62,16 @@ target_sources(
         SetHomeTest.h
         StandardModesTest.cc
         StandardModesTest.h
+        TerrainProtocolHandlerTest.cc
+        TerrainProtocolHandlerTest.h
         TrajectoryPointsTest.cc
         TrajectoryPointsTest.h
         VehicleAirborneTest.cc
         VehicleAirborneTest.h
         VehicleDistanceSensorFactGroupTest.cc
         VehicleDistanceSensorFactGroupTest.h
+        VehicleEstimatorStatusFactGroupTest.cc
+        VehicleEstimatorStatusFactGroupTest.h
         VehicleFactGroupTest.cc
         VehicleFactGroupTest.h
         VehicleFirmwareUpdateTest.cc
@@ -109,6 +115,7 @@ add_qgc_test(InitialConnectTest LABELS Integration Vehicle)
 add_qgc_test(InitialConnectPeripheralStartupTest LABELS Integration Vehicle)
 add_qgc_test(MAVLinkLogManagerTest LABELS Integration Vehicle)
 add_qgc_test(MavCommandQueueReentrancyTest LABELS Integration Vehicle)
+add_qgc_test(MessageIntervalManagerTest LABELS Integration Vehicle)
 add_qgc_test(MultiVehicleManagerTest LABELS Integration Vehicle)
 add_qgc_test(PX4CalibrationStatusTextTest LABELS Integration Vehicle)
 add_qgc_test(PX4ExternalFlightModesTest LABELS Unit Vehicle)
@@ -122,9 +129,11 @@ add_qgc_test(SendMavCommandWithSignallingTest LABELS Integration Vehicle)
 add_qgc_test(SetEstimatorOriginTest LABELS Integration Vehicle)
 add_qgc_test(SetHomeTest LABELS Integration Vehicle)
 add_qgc_test(StandardModesTest LABELS Integration Vehicle)
+add_qgc_test(TerrainProtocolHandlerTest LABELS Integration Vehicle Terrain)
 add_qgc_test(TrajectoryPointsTest LABELS Unit Vehicle)
 add_qgc_test(VehicleAirborneTest LABELS Integration Vehicle)
 add_qgc_test(VehicleDistanceSensorFactGroupTest LABELS Integration Vehicle)
+add_qgc_test(VehicleEstimatorStatusFactGroupTest LABELS Unit Vehicle)
 add_qgc_test(VehicleFactGroupTest LABELS Integration Vehicle)
 add_qgc_test(VehicleFirmwareUpdateTest LABELS Integration Vehicle)
 add_qgc_test(VehicleGPSFactGroupTest LABELS Unit GPS)

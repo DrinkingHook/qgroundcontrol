@@ -99,6 +99,11 @@ void QGCCacheWorker::run()
 
     _dbValid = _database->isValid();
 
+    const QStringList retiredTileSets = _database->retiredTileSetsDeleted();
+    if (!retiredTileSets.isEmpty()) {
+        emit retiredTileSetsDeleted(retiredTileSets);
+    }
+
     _updateTimer.start();
 
     QMutexLocker lock(&_taskQueueMutex);
@@ -470,8 +475,8 @@ void QGCCacheWorker::_importSets(QGCMapTask *mtask)
         _database->deleteBingNoTileTiles();
     }
 
-    if (result.tilesLeftOut > 0) {
-        task->setTilesLeftOut(result.tilesLeftOut);
+    if ((result.tilesLeftOut > 0) || !result.setsLeftOut.isEmpty()) {
+        task->setTilesLeftOut(result.tilesLeftOut, result.setsLeftOut);
     }
     task->setImportCompleted();
 }

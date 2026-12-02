@@ -43,6 +43,7 @@ private slots:
     void _testImportLeavesOutTerrainOfUnknownVersion_data();
     void _testImportLeavesOutTerrainOfUnknownVersion();
     void _testMergeThatOnlyLeavesOutTerrainIsNotAnError();
+    void _testMergeOfAFileWithNoTilesNamesTheElevationSetItLeavesOut();
     void _testReplaceImportThatCannotDropUnknownTerrainLeavesNoTiles();
     void _testReplaceImportThatCannotBeResetIsDiscarded();
     void _testReplaceImportThatCannotRestoreItsVersionsIsDiscarded();
@@ -55,7 +56,7 @@ private slots:
     void _testDeleteBingNoTileTiles();
     void _testDeleteDefaultSetInvalidatesCache();
     void _testPruneCacheMultipleBatches();
-    void _testInitDeletesTilesOfRetiredProviders();
+    void _testInitDeletesTilesAndTileSetsOfRetiredProviders();
     void _testSchemaVersionSetOnFreshDB();
     void _testSchemaVersionResetsLegacyDB();
     void _testSaveTileTypeStoredAsInteger();

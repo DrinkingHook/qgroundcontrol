@@ -506,13 +506,19 @@ void QGCTileCacheDatabaseTest::_testSaveDuplicateTile()
 
     QVERIFY(db->saveTile(QStringLiteral("dup_hash"), QStringLiteral("png"), data1, kFixedProviderType,
                          QGCTileCacheDatabase::kInvalidTileSet));
-    // Second save with same hash succeeds (links existing tile to same set via OR IGNORE)
+    const std::optional<quint64> tileID = db->findTile(QStringLiteral("dup_hash"));
+    QVERIFY(tileID.has_value());
+
+    // A second save of the hash replaces the body: a cached tile a consumer rejected (treating it
+    // as a miss) must not outlive the fetch that corrects it
     QVERIFY(db->saveTile(QStringLiteral("dup_hash"), QStringLiteral("png"), data2, kFixedProviderType,
                          QGCTileCacheDatabase::kInvalidTileSet));
 
     auto tile = db->getTile(QStringLiteral("dup_hash"));
     QVERIFY(tile != nullptr);
-    QCOMPARE(tile->img, data1);
+    QCOMPARE(tile->img, data2);
+    // The same row: the sets holding the tile keep it
+    QCOMPARE(db->findTile(QStringLiteral("dup_hash")), tileID);
 }
 
 void QGCTileCacheDatabaseTest::_testOperationsAfterDisconnect()
@@ -909,6 +915,12 @@ void QGCTileCacheDatabaseTest::_testImportLeavesOutTerrainOfUnknownVersion()
             const QString exportPath = tempDir.filePath("export.db");
             QVERIFY(other.exportSets({other.getTileSets().constFirst()}, exportPath, nullptr).success);
             importPath = exportPath;
+        } else {
+            // An elevation tile set that holds no tiles yet: left out, it is named, not counted
+            QVERIFY(other
+                        .createTileSet(QStringLiteral("Empty Elevation"), terrain, 10.021, 10.02, 10.02, 10.021, 13, 13,
+                                       terrain, 1)
+                        .has_value());
         }
     }
 
@@ -925,8 +937,11 @@ void QGCTileCacheDatabaseTest::_testImportLeavesOutTerrainOfUnknownVersion()
 
     QVERIFY(db->findTile(QStringLiteral("other_imagery")).has_value());
     QCOMPARE(db->findTile(QStringLiteral("other_terrain")).has_value(), terrainImported);
-    // The user is told how much was left out
+    // The user is told how much was left out, and which sets, even empty ones
     QCOMPARE(result.tilesLeftOut, static_cast<quint64>(terrainImported ? 0 : 1));
+    const QStringList expectedSetsLeftOut =
+        (terrainImported || exported) ? QStringList() : QStringList{QStringLiteral("Empty Elevation")};
+    QCOMPARE(result.setsLeftOut, expectedSetsLeftOut);
     // A merge leaves this cache's own terrain as it was
     QCOMPARE(db->findTile(QStringLiteral("own_terrain")).has_value(), !replace);
 
@@ -957,6 +972,31 @@ void QGCTileCacheDatabaseTest::_testMergeThatOnlyLeavesOutTerrainIsNotAnError()
     QVERIFY2(result.success, qPrintable(result.errorString));
     QCOMPARE(result.tilesLeftOut, static_cast<quint64>(1));
     QVERIFY(!db->findTile(QStringLiteral("other_terrain")).has_value());
+}
+
+void QGCTileCacheDatabaseTest::_testMergeOfAFileWithNoTilesNamesTheElevationSetItLeavesOut()
+{
+    QTemporaryDir tempDir;
+    const QString terrain = QStringLiteral("QGC Terrain");
+    const QString importPath = tempDir.filePath("other.db");
+    {
+        // As an export of an elevation tile set that has downloaded nothing yet
+        QGCTileCacheDatabase other(importPath);
+        QVERIFY(other.init());
+        QVERIFY(other.connectDB());
+        QVERIFY(other
+                    .createTileSet(QStringLiteral("Empty Elevation"), terrain, 10.021, 10.02, 10.02, 10.021, 13, 13,
+                                   terrain, 1)
+                    .has_value());
+    }
+
+    auto db = _createInitializedDB(tempDir);
+    // The name of the set says what happened: "no unique tiles" would not
+    const DatabaseResult result = db->importSetsMerge(importPath, nullptr);
+    QVERIFY2(result.success, qPrintable(result.errorString));
+    QCOMPARE(result.tilesLeftOut, static_cast<quint64>(0));
+    QCOMPARE(result.setsLeftOut, QStringList{QStringLiteral("Empty Elevation")});
+    QVERIFY(!db->findTileSetID(QStringLiteral("Empty Elevation")).has_value());
 }
 
 void QGCTileCacheDatabaseTest::_testReplaceImportThatCannotDropUnknownTerrainLeavesNoTiles()
@@ -1351,18 +1391,22 @@ void QGCTileCacheDatabaseTest::_testPruneCacheMultipleBatches()
     QVERIFY(after.totalSize <= 5000);
 }
 
-void QGCTileCacheDatabaseTest::_testInitDeletesTilesOfRetiredProviders()
+void QGCTileCacheDatabaseTest::_testInitDeletesTilesAndTileSetsOfRetiredProviders()
 {
     QTemporaryDir tempDir;
     const QString path = tempDir.filePath("tiles.db");
     const QString keptHash = QStringLiteral("kept");
+    const QString keptSet = QStringLiteral("Field Imagery");
     QStringList retiredHashes;
+    QStringList retiredSets;
     {
         QGCTileCacheDatabase db(path);
         QVERIFY(db.init());
         QVERIFY(db.connectDB());
         QVERIFY(db.saveTile(keptHash, QStringLiteral("png"), QByteArray("data"), kFixedProviderType,
                             QGCTileCacheDatabase::kInvalidTileSet));
+        QVERIFY(db.createTileSet(keptSet, kFixedProviderType, 47.38, 8.54, 47.37, 8.55, 12, 12, kFixedProviderType, 1)
+                    .has_value());
 
         // As a build that still had the provider cached them
         QSqlQuery query(db.database());
@@ -1375,9 +1419,27 @@ void QGCTileCacheDatabaseTest::_testInitDeletesTilesOfRetiredProviders()
             QVERIFY(query.exec());
             QVERIFY(db.findTile(hash).has_value());
             retiredHashes.append(hash);
+
+            // Its offline tile set, as the elevation of an area was until QGC had its own terrain tiles
+            const QString setName = QStringLiteral("Field Elevation %1").arg(cacheId);
+            QVERIFY(query.prepare("INSERT INTO TileSets(name, typeStr, type, numTiles) VALUES(?, 'Retired', ?, 1)"));
+            query.addBindValue(setName);
+            query.addBindValue(cacheId);
+            QVERIFY(query.exec());
+            retiredSets.append(setName);
         }
     }
     QVERIFY(!retiredHashes.isEmpty());
+
+    const auto tileSetNames = [](QGCTileCacheDatabase& db) {
+        QStringList names;
+        for (const TileSetRecord& set : db.getTileSets()) {
+            if (!set.defaultSet) {
+                names.append(set.name);
+            }
+        }
+        return names;
+    };
 
     QGCTileCacheDatabase db(path);
     QVERIFY(db.init());
@@ -1386,6 +1448,15 @@ void QGCTileCacheDatabaseTest::_testInitDeletesTilesOfRetiredProviders()
         QVERIFY2(!db.findTile(hash).has_value(), qPrintable(hash));
     }
     QVERIFY(db.findTile(keptHash).has_value());
+    // The sets could never be completed. Their names are kept for telling the user.
+    QCOMPARE(tileSetNames(db), QStringList{keptSet});
+    QCOMPARE(db.retiredTileSetsDeleted(), retiredSets);
+    db.disconnectDB();
+
+    // Only the session that deleted them says so
+    QGCTileCacheDatabase reopened(path);
+    QVERIFY(reopened.init());
+    QVERIFY(reopened.retiredTileSetsDeleted().isEmpty());
 }
 
 void QGCTileCacheDatabaseTest::_testSchemaVersionSetOnFreshDB()

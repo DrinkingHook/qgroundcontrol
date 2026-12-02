@@ -37,6 +37,8 @@ public:
 
     QUrl getTileURL(int x, int y, int zoom) const;
 
+    /// The image format of @a image from its first bytes, or empty if it is no image this knows:
+    /// such a body, for instance an error page sent with HTTP 200, must not be saved as a tile
     QString getImageFormat(QByteArrayView image) const;
 
     // TODO: Download Random Tile And Use That Size Instead?
@@ -60,9 +62,6 @@ public:
 
     virtual bool isElevationProvider() const { return false; }
     virtual bool isBingProvider() const { return false; }
-
-    /// False hides the provider from user-facing provider selection lists
-    virtual bool isUserSelectable() const { return true; }
 
     /// True if the provider's tiles are replaced in place on its server. The tile cache then
     /// records which data version its tiles of this provider belong to.
